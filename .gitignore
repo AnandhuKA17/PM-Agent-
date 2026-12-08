@@ -1,0 +1,16 @@
+.env
+.venv/
+.tools/
+pmtool/
+__pycache__/
+*.pyc
+secrets/
+memory/*.json
+memory/*.md
+pm_agent_auth
+pm_agent_auth.pub
+*.pem
+id_ed25519
+id_ed25519.pub
+Untitled
+.vscode/
