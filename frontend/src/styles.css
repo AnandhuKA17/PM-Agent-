@@ -295,6 +295,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--surface-2
 /* ── chat ── */
 
 .chat { display: flex; flex-direction: column; height: calc(100vh - 56px); min-height: 480px; }
+.chat-tools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .chat-log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
 .bubble { max-width: min(640px, 88%); padding: 12px 14px; border-radius: 14px; white-space: pre-wrap; }
 .bubble p { margin: 0; }

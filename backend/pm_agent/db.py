@@ -98,6 +98,21 @@ CREATE TABLE IF NOT EXISTS messages (
     proposal_id INTEGER,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS taiga_logins (
+    email TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    taiga_user_id INTEGER,
+    secret TEXT NOT NULL,
+    connected_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_log (
+    kind TEXT NOT NULL,
+    email TEXT NOT NULL,
+    day TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (kind, email, day)
+);
 CREATE TABLE IF NOT EXISTS activity (
     id INTEGER PRIMARY KEY,
     at TEXT NOT NULL,

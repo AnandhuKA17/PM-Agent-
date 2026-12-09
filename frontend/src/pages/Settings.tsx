@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
-import { api, type Activity, type Contact, type Settings as SettingsData } from "../api";
-import { useResource, useToast } from "../hooks";
+import { useContext, useEffect, useState, type FormEvent } from "react";
+import { Mail, Plus, Save, Trash2 } from "lucide-react";
+import { api, type Activity, type Contact, type MailSchedule, type Settings as SettingsData } from "../api";
+import { UserContext, useResource, useToast } from "../hooks";
 import { timeAgo } from "../format";
 import { Alert, Badge, Button, Card, Field, Loading, PageHeader, Switch } from "../components/ui";
 
@@ -9,8 +9,24 @@ export default function Settings() {
   const toast = useToast();
   const { data, error, loading } = useResource<SettingsData>("/api/settings");
   const activity = useResource<Activity[]>("/api/activity");
+  const schedule = useResource<MailSchedule>("/api/mail/schedule");
+  const user = useContext(UserContext);
   const [form, setForm] = useState<SettingsData | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState("");
+
+  async function sendNow(kind: "developer" | "manager") {
+    if (!window.confirm(kind === "developer" ? "Send the task mail to every developer now?" : "Send the project status mail to the PM and AM now?")) return;
+    setSending(kind);
+    try {
+      const result = await api<{ sent: string[] }>(`/api/mail/send/${kind}`, { method: "POST" });
+      toast("ok", result.sent.length ? `Sent to ${result.sent.join(", ")}.` : "Nobody to send to.");
+    } catch (exc) {
+      toast("error", (exc as Error).message);
+    } finally {
+      setSending("");
+    }
+  }
 
   useEffect(() => setForm(data), [data]);
 
@@ -88,6 +104,28 @@ export default function Settings() {
           <Button type="submit" variant="primary" busy={busy} icon={<Save size={16} />}>Save settings</Button>
         </div>
       </form>
+
+      {schedule.data && (
+        <Card title="Morning mail">
+          <dl className="facts">
+            <dt>Status</dt><dd>{schedule.data.enabled ? <Badge value="applied" label="On" /> : <Badge value="failed" label="Off" />}</dd>
+            <dt>Developers</dt><dd>{schedule.data.developer_time} on {schedule.data.days}, from {schedule.data.developer_from}</dd>
+            <dt>PM and AM</dt><dd>{schedule.data.manager_time} on {schedule.data.days}, from {schedule.data.manager_from}</dd>
+            <dt>Time zone</dt><dd>{schedule.data.timezone}</dd>
+          </dl>
+          <p className="muted small">
+            Times come from <code>PM_DEVELOPER_MAIL_TIME</code> and <code>PM_MANAGER_MAIL_TIME</code> in <code>.env</code>.{" "}
+            <a href="/api/mail/preview/developer" target="_blank" rel="noreferrer">Preview developer mail</a> ·{" "}
+            <a href="/api/mail/preview/manager" target="_blank" rel="noreferrer">Preview PM and AM mail</a>
+          </p>
+          {user?.role === "admin" && (
+            <div className="form-actions">
+              <Button icon={<Mail size={15} />} busy={sending === "developer"} onClick={() => sendNow("developer")}>Send developer mail now</Button>
+              <Button icon={<Mail size={15} />} busy={sending === "manager"} onClick={() => sendNow("manager")}>Send PM and AM mail now</Button>
+            </div>
+          )}
+        </Card>
+      )}
 
       <div className="grid-2">
         {env && (

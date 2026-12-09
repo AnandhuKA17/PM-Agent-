@@ -113,12 +113,16 @@ def _error_page(message: str) -> HTMLResponse:
 
 
 @router.get("/auth/login")
-def login(request: Request, next: str = ""):
+def login(request: Request, next: str = "", login_hint: str = ""):
+    hint = settings.normalize_email(login_hint)
+    if hint and unseal(request.cookies.get(SESSION_COOKIE, ""), request.app.state.secret) == hint:
+        return RedirectResponse(_safe_next(next))
     try:
         redirect_uri = f"{_base_url(request)}/auth/callback"
         flow = _flow(redirect_uri)
         state = secrets.token_urlsafe(16)
-        url, _ = flow.authorization_url(state=state, prompt="select_account", include_granted_scopes="true")
+        extra = {"login_hint": hint} if hint and settings.allowed(hint) else {}
+        url, _ = flow.authorization_url(state=state, prompt="select_account", include_granted_scopes="true", **extra)
     except Exception as exc:
         return _error_page(f"Could not start Google sign-in: {exc}")
     _pending[state] = {

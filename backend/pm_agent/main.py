@@ -45,6 +45,17 @@ def _checkin(pipeline: Pipeline, moment: str) -> None:
         sys.stderr.write(f"{moment} check-in failed: {exc}\n")
 
 
+def _morning_mail(pipeline: Pipeline, kind: str) -> None:
+    from pm_agent import digest
+
+    try:
+        sent = digest.send_developer_mails(pipeline) if kind == "developer" else digest.send_manager_mail(pipeline)
+        if sent:
+            print(f"{kind} mail sent to {len(sent)} people.", flush=True)
+    except Exception as exc:
+        sys.stderr.write(f"{kind} mail failed: {exc}\n")
+
+
 def _start_scheduler(pipeline: Pipeline):
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
@@ -67,6 +78,17 @@ def _start_scheduler(pipeline: Pipeline):
         max_instances=1,
         coalesce=True,
     )
+    if settings.SCHEDULED_MAIL:
+        for kind, (hour, minute) in (("developer", settings.DEVELOPER_MAIL_TIME), ("manager", settings.MANAGER_MAIL_TIME)):
+            scheduler.add_job(
+                _morning_mail,
+                CronTrigger(day_of_week=settings.MAIL_DAYS, hour=hour, minute=minute, timezone=settings.TIMEZONE),
+                args=[pipeline, kind],
+                id=f"{kind}-mail",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=3600,
+            )
     scheduler.add_job(
         scheduled_inbox_check,
         IntervalTrigger(minutes=max(settings.INBOX_POLL_MINUTES, 1)),

@@ -88,6 +88,7 @@ def snapshot(taiga, project_id: int, today: date | None = None) -> dict:
             "is_blocked": bool(t.get("is_blocked")),
             "blocked_note": t.get("blocked_note") or "",
             "modified": t.get("modified_date") or "",
+            "due_date": (t.get("due_date") or "")[:10],
         }
         for t in raw_tasks
     ]
@@ -97,8 +98,11 @@ def snapshot(taiga, project_id: int, today: date | None = None) -> dict:
             "ref": s.get("ref"),
             "subject": s.get("subject") or "",
             "status": _status(s),
+            "assignee": _assignee(s),
+            "description": (s.get("description") or "")[:400],
             "milestone": s.get("milestone"),
             "points": _points(s),
+            "due_date": (s.get("due_date") or "")[:10],
         }
         for s in raw_stories
     ]

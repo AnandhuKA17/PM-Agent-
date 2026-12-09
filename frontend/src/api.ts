@@ -151,6 +151,18 @@ export type Dashboard = {
 
 export type Contact = { name: string; email: string; role: string };
 
+export type TaigaLogin = { connected: boolean; taiga_url: string; username?: string; full_name?: string; connected_at?: string };
+
+export type MailSchedule = {
+  enabled: boolean;
+  days: string;
+  developer_time: string;
+  manager_time: string;
+  developer_from: string;
+  manager_from: string;
+  timezone: string;
+};
+
 export type Settings = {
   am_name: string;
   am_email: string;
@@ -193,12 +205,12 @@ function detailText(detail: unknown): string {
   return "";
 }
 
-export async function api<T>(path: string, options: { method?: string; json?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, options: { method?: string; json?: unknown; body?: Blob; type?: string } = {}): Promise<T> {
   const response = await fetch(path, {
-    method: options.method ?? (options.json === undefined ? "GET" : "POST"),
+    method: options.method ?? (options.json === undefined && options.body === undefined ? "GET" : "POST"),
     credentials: "include",
-    headers: options.json === undefined ? undefined : { "Content-Type": "application/json" },
-    body: options.json === undefined ? undefined : JSON.stringify(options.json),
+    headers: options.json !== undefined ? { "Content-Type": "application/json" } : options.type ? { "Content-Type": options.type } : undefined,
+    body: options.json !== undefined ? JSON.stringify(options.json) : options.body,
   });
   if (!response.ok) {
     let message = response.statusText;

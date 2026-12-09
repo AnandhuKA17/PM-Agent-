@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
-import { FolderKanban, LayoutDashboard, LogOut, MessageSquare, Settings as SettingsIcon, Users } from "lucide-react";
+import { FolderKanban, LayoutDashboard, Link2, LogOut, MessageSquare, Settings as SettingsIcon, Users } from "lucide-react";
 import { api, canReview, type User } from "./api";
 import { ToastContext, UserContext, useToastState } from "./hooks";
 import { initials } from "./format";
@@ -12,6 +12,7 @@ import Settings from "./pages/Settings";
 import Projects from "./pages/Projects";
 import ProjectDetail from "./pages/ProjectDetail";
 import People from "./pages/People";
+import MyTaiga from "./pages/MyTaiga";
 
 type Me = { signed_in: boolean; user: User | null; project: string };
 
@@ -73,6 +74,7 @@ export default function App() {
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/projects" element={<Projects />} />
               <Route path="/projects/:id" element={<ProjectDetail />} />
+              <Route path="/my-taiga" element={<MyTaiga />} />
               {canReview(user) && <Route path="/settings" element={<Settings />} />}
               {user.role === "admin" && <Route path="/people" element={<People />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
@@ -95,6 +97,7 @@ function Sidebar({ user, project }: { user: User; project: string }) {
     { to: "/", label: "Chat", icon: MessageSquare, show: true },
     { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, show: true },
     { to: "/projects", label: "Projects", icon: FolderKanban, show: true },
+    { to: "/my-taiga", label: "My Taiga", icon: Link2, show: true },
     { to: "/people", label: "People", icon: Users, show: user.role === "admin" },
     { to: "/settings", label: "Settings", icon: SettingsIcon, show: review },
   ].filter((link) => link.show);

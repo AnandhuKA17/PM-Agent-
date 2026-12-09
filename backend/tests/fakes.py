@@ -25,6 +25,10 @@ class FakeTaiga:
             },
         ]
         self._next = 900
+        self.notes: dict[tuple[str, int], list[dict]] = {}
+
+    def comments(self, kind, item_id):
+        return list(self.notes.get((kind, item_id), []))
 
     def project(self, project_id):
         return {"id": project_id, "name": f"Project {project_id}", "slug": f"p{project_id}"}
@@ -53,7 +57,24 @@ class FakeTaiga:
         return [{"id": 1, "name": "New"}, {"id": 2, "name": "In progress"}, {"id": 3, "name": "Ready for test"}, {"id": 4, "name": "Done"}]
 
     def roles(self, project_id):
-        return [{"id": 1, "name": "Developer"}, {"id": 2, "name": "Product Owner"}]
+        return [{"id": 1, "name": "Back"}, {"id": 2, "name": "Product Owner"}]
+
+    def _json(self, method, path, params=None, json=None):
+        if path == "/users":
+            return [{"id": 6, "username": "Adithyan3k", "full_name": "Adithyan"}]
+        return {}
+
+    def _request(self, method, path, json=None):
+        self.calls.append(("invite", (json or {}).get("username")))
+
+        class Response:
+            ok = True
+            text = ""
+
+            def json(self):
+                return {"user": 6}
+
+        return Response()
 
     def memberships(self, project_id):
         if project_id == 19:
@@ -107,9 +128,10 @@ class FakeGmail:
     def message(self, message_id):
         return self.messages[message_id]
 
-    def send(self, to, subject, body, cc=None):
-        self.sent.append({"to": to, "cc": cc or [], "subject": subject, "body": body})
-        return {"id": f"sent{len(self.sent)}", "from": "pm@ospyn.com", "to": to, "cc": cc or []}
+    def send(self, to, subject, body, cc=None, sender=None, reply_to=None, html=None):
+        who = sender or reply_to or "pm@ospyn.com"
+        self.sent.append({"to": to, "cc": cc or [], "subject": subject, "body": body, "from": who, "reply_to": reply_to, "html": html})
+        return {"id": f"sent{len(self.sent)}", "from": who, "to": to, "cc": cc or []}
 
 
 class FakeLLM:

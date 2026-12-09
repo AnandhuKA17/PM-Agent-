@@ -385,6 +385,11 @@ def get_message(message_id: int) -> dict | None:
         return to_dict(conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone())
 
 
+def clear_messages(email: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM messages WHERE email = ?", (settings.normalize_email(email),))
+
+
 def list_messages(email: str, limit: int = 80) -> list[dict]:
     with connect() as conn:
         return rows(
@@ -414,3 +419,77 @@ def person_name(email: str) -> str:
     if user and user.get("name"):
         return user["name"]
     return settings.display_name(email)
+
+
+# ── personal Taiga logins ──
+
+
+def _vault():
+    import base64
+    import hashlib
+
+    from cryptography.fernet import Fernet
+
+    key = hashlib.sha256(b"taiga-login|" + settings.session_secret()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def save_taiga_login(email: str, *, username: str, full_name: str, taiga_user_id: int | None, token: str, refresh: str) -> dict:
+    """Only the Taiga session tokens are kept, encrypted. The password is never stored."""
+    sealed = _vault().encrypt(json.dumps({"token": token, "refresh": refresh}).encode()).decode()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO taiga_logins (email, username, full_name, taiga_user_id, secret, connected_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(email) DO UPDATE SET username = excluded.username, full_name = excluded.full_name, "
+            "taiga_user_id = excluded.taiga_user_id, secret = excluded.secret, connected_at = excluded.connected_at",
+            (settings.normalize_email(email), username, full_name, taiga_user_id, sealed, now_iso()),
+        )
+    return get_taiga_login(email) or {}
+
+
+def get_taiga_login(email: str, *, with_tokens: bool = False) -> dict | None:
+    with connect() as conn:
+        found = to_dict(
+            conn.execute("SELECT * FROM taiga_logins WHERE email = ?", (settings.normalize_email(email),)).fetchone()
+        )
+    if not found:
+        return None
+    sealed = found.pop("secret")
+    if with_tokens:
+        try:
+            found.update(json.loads(_vault().decrypt(sealed.encode())))
+        except Exception:
+            return None
+    return found
+
+
+def update_taiga_tokens(email: str, token: str, refresh: str) -> None:
+    sealed = _vault().encrypt(json.dumps({"token": token, "refresh": refresh}).encode()).decode()
+    with connect() as conn:
+        conn.execute("UPDATE taiga_logins SET secret = ? WHERE email = ?", (sealed, settings.normalize_email(email)))
+
+
+def delete_taiga_login(email: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM taiga_logins WHERE email = ?", (settings.normalize_email(email),))
+
+
+# ── scheduled mail ──
+
+
+def mail_sent(kind: str, email: str, day: str) -> bool:
+    with connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM mail_log WHERE kind = ? AND email = ? AND day = ?", (kind, settings.normalize_email(email), day)
+            ).fetchone()
+            is not None
+        )
+
+
+def record_mail(kind: str, email: str, day: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO mail_log (kind, email, day, sent_at) VALUES (?, ?, ?, ?)",
+            (kind, settings.normalize_email(email), day, now_iso()),
+        )

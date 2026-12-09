@@ -20,7 +20,7 @@ EDITABLE = {
     "update_task": {"status", "assignee_email", "is_blocked", "blocked_note", "comment", "project_id", "task_id", "task_label"},
     "comment_task": {"comment", "project_id", "task_id", "task_label"},
     "create_user_story": {"subject", "description", "project_id"},
-    "send_email": {"to", "cc", "subject", "body"},
+    "send_email": {"to", "cc", "subject", "body", "from"},
 }
 
 
@@ -42,11 +42,27 @@ def _default_llm():
     return ChatOpenAI(model=settings.OPENAI_MODEL, temperature=0)
 
 
+def _personal_taiga(email: str):
+    """The person's own Taiga session, so their comments and changes carry their name in Taiga."""
+    login = store.get_taiga_login(email, with_tokens=True)
+    if not login or not login.get("token"):
+        return None
+    from pm_agent.taiga import TaigaClient
+
+    address = settings.normalize_email(email)
+    return TaigaClient(
+        token=login["token"],
+        refresh=login.get("refresh") or "",
+        on_refresh=lambda token, refresh: store.update_taiga_tokens(address, token, refresh),
+    )
+
+
 @dataclass
 class Services:
     taiga: Callable[[], Any] = _default_taiga
     gmail: Callable[[], Any] = _default_gmail
     llm: Callable[[], Any] = _default_llm
+    taiga_as: Callable[[str], Any] = _personal_taiga
 
 
 class Pipeline:
@@ -73,6 +89,21 @@ class Pipeline:
         self._pool.submit(guarded)
 
     # ── board ──
+
+    def writer(self, actor: str) -> tuple[Any, str]:
+        """Taiga client for a write, and the name to sign it with when it goes through the shared login."""
+        address = settings.normalize_email(actor or "")
+        if "@" in address:
+            try:
+                personal = self.services.taiga_as(address)
+            except Exception:
+                personal = None
+            if personal is not None:
+                return personal, ""
+        shared = self.services.taiga()
+        if "@" not in address or address == settings.AGENT_EMAIL:
+            return shared, ""
+        return shared, store.person_name(address)
 
     def sync_projects(self, *, force: bool = False) -> list[dict]:
         """Replace the local project list with the projects this Taiga login can open."""
@@ -250,8 +281,9 @@ class Pipeline:
         if blocker is None:
             raise KeyError(blocker_id)
         if unblock_task and blocker.get("task_id"):
-            note = f"Blocker resolved by {settings.display_name(actor)}: {resolution or blocker['title']}"
-            self.services.taiga().update_task(blocker["task_id"], {"is_blocked": False, "blocked_note": "", "comment": note})
+            note = f"Blocker resolved by {store.person_name(actor)}: {resolution or blocker['title']}"
+            writer, _signer = self.writer(actor)
+            writer.update_task(blocker["task_id"], {"is_blocked": False, "blocked_note": "", "comment": note})
             self.forget_board(blocker.get("project_id"))
         store.update_blocker(
             blocker_id, status="resolved", resolution=resolution, resolved_by=actor, resolved_at=now_iso()
@@ -306,7 +338,7 @@ class Pipeline:
             raise KeyError(proposal_id)
         if proposal["status"] not in {"pending", "partial"}:
             raise ValueError(f"This proposal is already {proposal['status']}.")
-        taiga = self.services.taiga()
+        taiga, signer = self.writer(actor)
         lookups: dict[int, _Lookup] = {}
         applied_lines: list[str] = []
         failures = 0
@@ -334,7 +366,7 @@ class Pipeline:
                     result = self._send_email(action["payload"], applied_lines)
                 else:
                     project_id = int(action["payload"]["project_id"])
-                    result = _apply_taiga(taiga, lookup_for(project_id), project_id, action["type"], action["payload"])
+                    result = _apply_taiga(taiga, lookup_for(project_id), project_id, action["type"], action["payload"], signer=signer)
                     applied_lines.append(result["line"])
                 store.update_action(action["id"], status="applied", result=result, error=None, applied_at=now_iso())
             except Exception as exc:
@@ -360,8 +392,24 @@ class Pipeline:
         body = payload.get("body") or ""
         if payload.get("append_changes") and applied_lines:
             body = _insert_changes(body, applied_lines)
-        sent = self.services.gmail().send(to, payload.get("subject") or "(no subject)", body, cc=payload.get("cc") or [])
-        return {**sent, "line": f"Emailed {', '.join(to)}: {payload.get('subject')}"}
+        sender = settings.normalize_email(payload.get("from") or "") or None
+        gmail = self.services.gmail()
+        try:
+            sent = gmail.send(to, payload.get("subject") or "(no subject)", body, cc=payload.get("cc") or [], sender=sender)
+        except Exception:
+            if not sender:
+                raise
+            # Gmail only lets the connected mailbox appear in From. Keep the signed-in person on Reply-To.
+            sent = gmail.send(
+                to,
+                payload.get("subject") or "(no subject)",
+                body,
+                cc=payload.get("cc") or [],
+                reply_to=sender,
+            )
+            sent["from"] = sender
+        who = sent.get("from") or sender or "the mailbox"
+        return {**sent, "line": f"Emailed {', '.join(to)} from {who}: {payload.get('subject')}"}
 
     # ── dashboard ──
 
@@ -377,7 +425,7 @@ class Pipeline:
         actor: str,
     ) -> dict:
         """A person typed this task, so it is created immediately rather than queued."""
-        taiga = self.services.taiga()
+        taiga, signer = self.writer(actor)
         project = store.get_project(project_id) or {}
         created = _apply_taiga(
             taiga,
@@ -392,6 +440,7 @@ class Pipeline:
                 "user_story_id": user_story_id,
                 "project_name": project.get("name") or "",
             },
+            signer=signer,
         )
         self.forget_board(project_id)
         store.log(actor, "task", created["line"], f"/projects/{project_id}")
@@ -553,17 +602,27 @@ def _named(payload: dict, text: str) -> str:
     return f"{name}: {text}" if name else text
 
 
-def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: dict) -> dict:
+def _signed(text: str, signer: str) -> str:
+    """Through the shared Taiga login a comment would read as that account. Say who wrote it."""
+    text = (text or "").strip()
+    if not signer or not text:
+        return text
+    return f"{text}\n\n— {signer} (via PM Agent)"
+
+
+def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: dict, *, signer: str = "") -> dict:
     if kind == "create_user_story":
-        created = taiga.create_user_story(project_id, payload["subject"], payload.get("description", ""))
+        description = _signed(payload.get("description", ""), signer) or (f"Added by {signer} via PM Agent." if signer else "")
+        created = taiga.create_user_story(project_id, payload["subject"], description)
         return {**created, "line": _named(payload, f"Created story #{created['ref']} {created['subject']}")}
 
     if kind == "create_task":
         user_id, who = lookup.user_id(payload.get("assignee_email"))
+        description = _signed(payload.get("description", ""), signer) or (f"Added by {signer} via PM Agent." if signer else "")
         created = taiga.create_task(
             project_id,
             payload["subject"],
-            payload.get("description", ""),
+            description,
             user_story=payload.get("user_story_id"),
             assigned_to=user_id,
             status=lookup.status_id(payload.get("status")),
@@ -596,15 +655,17 @@ def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: di
             fields["blocked_note"] = payload.get("blocked_note") or ""
             notes.append("marked blocked" if payload["is_blocked"] else "unblocked")
         if payload.get("comment"):
-            fields["comment"] = payload["comment"]
+            fields["comment"] = _signed(payload["comment"], signer)
             notes.append("comment added")
+        elif signer and fields:
+            fields["comment"] = f"Updated by {signer} via PM Agent: {', '.join(notes)}."
         if not fields:
             raise ValueError("Nothing to update.")
         updated = taiga.update_task(payload["task_id"], fields)
         return {**updated, "line": _named(payload, f"Updated {payload.get('task_label') or payload['task_id']}: {', '.join(notes)}")}
 
     if kind == "comment_task":
-        updated = taiga.comment_task(payload["task_id"], payload["comment"])
+        updated = taiga.comment_task(payload["task_id"], _signed(payload["comment"], signer))
         return {**updated, "line": _named(payload, f"Commented on {payload.get('task_label') or payload['task_id']}")}
 
     raise ValueError(f"Unknown action type {kind}.")

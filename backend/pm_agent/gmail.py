@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -143,13 +144,32 @@ class GmailClient:
             "text": _body_text(payload),
         }
 
-    def send(self, to: list[str], subject: str, body: str, cc: list[str] | None = None) -> dict:
-        message = MIMEText(body)
-        message["From"] = self.address()
+    def send(
+        self,
+        to: list[str],
+        subject: str,
+        body: str,
+        cc: list[str] | None = None,
+        sender: str | None = None,
+        reply_to: str | None = None,
+        html: str | None = None,
+    ) -> dict:
+        mailbox = self.address()
+        if html:
+            message = MIMEMultipart("alternative")
+            message.attach(MIMEText(body, "plain", "utf-8"))
+            message.attach(MIMEText(html, "html", "utf-8"))
+        else:
+            message = MIMEText(body)
+        message["From"] = sender or mailbox
         message["To"] = ", ".join(to)
         if cc:
             message["Cc"] = ", ".join(cc)
+        if reply_to:
+            message["Reply-To"] = reply_to
+        elif sender and mailbox and sender.casefold() != mailbox.casefold():
+            message["Reply-To"] = sender
         message["Subject"] = subject
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
         sent = self._api().users().messages().send(userId="me", body={"raw": raw}).execute()
-        return {"id": sent.get("id"), "from": self.address(), "to": to, "cc": cc or []}
+        return {"id": sent.get("id"), "from": sender or mailbox, "to": to, "cc": cc or []}

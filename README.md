@@ -40,6 +40,21 @@ Sign-in uses the Desktop OAuth client in `GOOGLE_OAUTH_CLIENT`. Emails in `PM_AD
 
 For frontend development, run the backend as above and `npm run dev` in `frontend/`, then open http://localhost:5173. API and sign-in requests are proxied to port 8765.
 
+## Morning mail
+
+On the days in `PM_MAIL_DAYS`, every developer gets a task mail at `PM_DEVELOPER_MAIL_TIME`, sent from `PM_AGENT_EMAIL`. Each project section lists their pending tasks with current status, deadline, and yesterday's comments, with problems marked as issues. The mail ends with a link that opens their own chat. At `PM_MANAGER_MAIL_TIME` the project managers and the account manager get one summary from `PM_ADMIN_EMAIL`: project health, blockers read from comments, and every person's current tasks. Each mail goes out once a day. Preview them from Settings, or:
+
+```bash
+cd backend && ../.venv/bin/python -m pm_agent send-mail developer --dry   # writes mail-preview/*.html
+cd backend && ../.venv/bin/python -m pm_agent send-mail manager           # sends now
+```
+
+Both sender addresses must be the Gmail account connected with `python -m pm_agent auth`, or one of its aliases.
+
+## Your name in Taiga
+
+Everyone can connect their own Taiga account on the My Taiga page. Comments, status changes, and new tasks they make through the chat are then written to Taiga as them. Only the Taiga session is kept, encrypted; the password is not stored. Until someone connects, their changes go through the shared login and the comment is signed with their name.
+
 ## Tests
 
 ```bash

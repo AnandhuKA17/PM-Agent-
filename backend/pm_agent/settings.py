@@ -52,6 +52,28 @@ PROJECT_NAME = _env("PM_PROJECT_NAME", "Project Management Tool")
 DATA_DIR = resolve_path(_env("PM_DATA_DIR", "data"))
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 
+
+def _clock(name: str, default: str) -> tuple[int, int]:
+    raw = _env(name, default)
+    try:
+        hour, minute = (int(part) for part in raw.split(":", 1))
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            return hour, minute
+    except ValueError:
+        pass
+    hour, minute = (int(part) for part in default.split(":", 1))
+    return hour, minute
+
+
+# The PM Agent mailbox. Developer mail goes out from here; the summary goes out from the admin account.
+AGENT_EMAIL = _env("PM_AGENT_EMAIL", "anandhu.ka@ospyn.com").casefold()
+ADMIN_EMAIL = _env("PM_ADMIN_EMAIL", sorted(ADMINS)[0] if ADMINS else AGENT_EMAIL).casefold()
+DEVELOPER_MAIL_TIME = _clock("PM_DEVELOPER_MAIL_TIME", "09:00")
+MANAGER_MAIL_TIME = _clock("PM_MANAGER_MAIL_TIME", "09:30")
+MAIL_DAYS = _env("PM_MAIL_DAYS", "mon-fri")
+DEADLINE_DAYS = int(_env("PM_DEADLINE_DAYS", "2") or 2)
+SCHEDULED_MAIL = _env("PM_SCHEDULED_MAIL", "on").casefold() not in {"off", "false", "0", "no"}
+
 READAI_GMAIL_QUERY = _env("READAI_GMAIL_QUERY", "from:read.ai newer_than:3d")
 READAI_TITLE_KEYWORD = _env("READAI_TITLE_KEYWORD", "standup")
 INBOX_POLL_MINUTES = int(_env("INBOX_POLL_MINUTES", "10"))

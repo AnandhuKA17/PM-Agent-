@@ -95,6 +95,40 @@ class PlanTests(Base):
         self.assertEqual([t["id"] for t in board["open_tasks"]], [102, 101])
 
 
+class CommentBlockerTests(unittest.TestCase):
+    def test_a_comment_is_shown_even_without_the_word_blocker(self):
+        from pm_agent import chat
+
+        text = chat._context(
+            [
+                {
+                    "name": "Workflow",
+                    "project_id": 6,
+                    "members": [{"name": "Adithyan"}],
+                    "sprint": None,
+                    "stories": [
+                        {
+                            "id": 5,
+                            "ref": 2,
+                            "subject": "create new flow",
+                            "status": "New",
+                            "assignee": "Adithyan",
+                            "comments": [
+                                {"by": "Adithyan", "text": "The client has not shared the credentials, so I cannot test this."}
+                            ],
+                        }
+                    ],
+                    "open_tasks": [],
+                    "issues": [],
+                    "epics": [],
+                }
+            ],
+            {"name": "Anandhu", "role": "admin"},
+        )
+        self.assertIn("cannot test this", text)
+        self.assertIn("Adithyan", text)
+
+
 class MeetingFlowTests(Base):
     def test_meeting_to_review_to_apply(self):
         pipeline = Pipeline(self.services, inline=True)
@@ -378,6 +412,146 @@ class ApiTests(Base):
         self.assertIn("Done", done["reply"])
         self.assertTrue(any(call[0] == "update_task" for call in self.taiga.calls))
 
+    def test_asking_for_a_new_project_does_not_add_a_task_on_the_current_one(self):
+        self.login("anandhu.ka@ospyn.com")
+        reply = self.client.post(
+            "/api/chat",
+            json={"text": 'Create a new project Workflow and assign "create new flow" to Adithyan'},
+        ).json()["reply"]
+        self.assertIn("Workflow", reply)
+        self.assertIn("create new flow", reply)
+        self.assertTrue(any(call[0] == "create_project" and call[1] == "Workflow" for call in self.taiga.calls))
+        self.assertFalse(any(call[0] == "create_task" and call[1] == "Workflow" for call in self.taiga.calls))
+
+    def test_opening_message_is_a_greeting_and_blockers_can_be_emailed(self):
+        self.login("anandhu.ka@ospyn.com")
+        opening = self.client.get("/api/chat").json()["messages"][-1]["body"]
+        self.assertTrue(opening.endswith("How can I help you?"))
+        self.assertNotIn("what do you want to know", opening)
+        self.assertNotIn("These need you", opening)
+        self.llm.result = {"items": ["Workflow #2 create new flow — Adithyan: the client has not shared the credentials"]}
+        asked = self.client.post("/api/chat", json={"text": "Is there any blockers"}).json()
+        self.assertIn("create new flow", asked["reply"])
+        self.assertIn("the account manager", asked["reply"])
+        self.assertIn("Say yes and I will send it from anandhu.ka@ospyn.com.", asked["reply"])
+        sent = self.client.post("/api/chat", json={"text": "yes"}).json()
+        self.assertIn("Done", sent["reply"])
+        self.assertEqual(self.gmail.sent[0]["to"], ["john.b@ospyn.com"])
+        self.assertEqual(self.gmail.sent[0]["from"], "anandhu.ka@ospyn.com")
+        self.assertIn("create new flow", self.gmail.sent[0]["body"])
+
+    def test_asking_to_mail_the_blocker_sends_from_the_signed_in_user(self):
+        self.llm.result = {"items": ["PM Agent kanban check #3 Confirm the client sandbox — Anandhu K A: User is experiencing issues with the package."]}
+        self.login("anandhu.ka@ospyn.com")
+        offered = self.client.post("/api/chat", json={"text": "can you send a escaltion mail to am about the blocker"}).json()
+        self.assertIn("issues with the package", offered["reply"])
+        self.assertIn("the account manager, at john.b@ospyn.com", offered["reply"])
+        self.assertIn("from anandhu.ka@ospyn.com", offered["reply"])
+        self.assertNotIn("apply this in Taiga", offered["reply"])
+        self.assertNotIn("cannot", offered["reply"].casefold())
+        sent = self.client.post("/api/chat", json={"text": "yes"}).json()
+        self.assertIn("Done", sent["reply"])
+        self.assertIn("from anandhu.ka@ospyn.com", sent["reply"])
+        self.assertEqual(self.gmail.sent[0]["to"], ["john.b@ospyn.com"])
+        self.assertEqual(self.gmail.sent[0]["from"], "anandhu.ka@ospyn.com")
+        self.assertIn("Anandhu K A", self.gmail.sent[0]["body"])
+        self.assertFalse(any(call[0] == "update_task" for call in self.taiga.calls))
+
+    def test_a_mail_request_replaces_a_waiting_taiga_change(self):
+        self.llm.result = {
+            "reply": "I will propose an action to update the task regarding the issue with the package.",
+            "actions": [{
+                "type": "update_task",
+                "task_id": 102,
+                "project_id": 18,
+                "is_blocked": True,
+                "blocked_note": "User is experiencing issues with the package",
+                "rationale": "Escalate in Taiga",
+            }],
+        }
+        self.login("anandhu.ka@ospyn.com")
+        taiga = self.client.post("/api/chat", json={"text": "Update the sandbox task about the package issue"}).json()
+        self.assertIn("apply this in Taiga", taiga["reply"])
+        self.llm.result = {"items": ["PM Agent kanban check #3 Confirm the client sandbox — Anandhu K A: User is experiencing issues with the package."]}
+        mailed = self.client.post("/api/chat", json={"text": "No i want to send a mail"}).json()
+        self.assertIn("from anandhu.ka@ospyn.com", mailed["reply"])
+        self.assertNotIn("cannot", mailed["reply"].casefold())
+        sent = self.client.post("/api/chat", json={"text": "yes"}).json()
+        self.assertIn("Done", sent["reply"])
+        self.assertEqual(self.gmail.sent[0]["from"], "anandhu.ka@ospyn.com")
+        self.assertFalse(any(call[0] == "update_task" for call in self.taiga.calls))
+
+    def test_a_longer_yes_sends_the_waiting_email(self):
+        self.llm.result = {"items": ["Project PM Agent kanban check Story #3 Confirm the client sandbox — Anandhu K A: User is experiencing issues with the package."]}
+        self.login("anandhu.ka@ospyn.com")
+        asked = self.client.post("/api/chat", json={"text": "is there any blocker?"}).json()
+        self.assertIn("Confirm the client sandbox in PM Agent kanban check.", asked["reply"])
+        self.assertIn('Anandhu K A wrote: "User is experiencing issues with the package."', asked["reply"])
+        self.assertNotIn("Say yes and I will email the account manager (john.b@ospyn.com) from anandhu.ka@ospyn.com.", asked["reply"])
+        sent = self.client.post("/api/chat", json={"text": "Yes, I want to send into AM."}).json()
+        self.assertIn("Done", sent["reply"])
+        self.assertNotIn("apply this in Taiga", sent["reply"])
+        self.assertEqual(self.gmail.sent[0]["to"], ["john.b@ospyn.com"])
+        self.assertEqual(self.gmail.sent[0]["from"], "anandhu.ka@ospyn.com")
+        self.assertIn("Confirm the client sandbox in PM Agent kanban check.", self.gmail.sent[0]["body"])
+
+    def test_send_as_a_mail_does_not_repeat_the_taiga_suggestion(self):
+        self.llm.result = {
+            "reply": "The user is experiencing issues with the package in Project PM Agent kanban check. I will update the task to reflect this issue.",
+            "actions": [{
+                "type": "update_task",
+                "task_id": 102,
+                "project_id": 18,
+                "is_blocked": True,
+                "blocked_note": "User is experiencing issues with the package",
+                "rationale": "Escalate in Taiga",
+            }],
+        }
+        self.login("anandhu.ka@ospyn.com")
+        first = self.client.post("/api/chat", json={"text": "The package issue should be updated"}).json()
+        self.assertIn("apply this in Taiga", first["reply"])
+        self.llm.result = {"items": ["Project PM Agent kanban check Story #3 Confirm the client sandbox — Anandhu K A: User is experiencing issues with the package."]}
+        mailed = self.client.post("/api/chat", json={"text": "can you please send as a mail?"}).json()
+        self.assertIn("Say yes and I will send it from anandhu.ka@ospyn.com.", mailed["reply"])
+        self.assertNotIn("apply this in Taiga", mailed["reply"])
+        self.assertNotIn("I will update the task", mailed["reply"])
+
+    def test_a_declined_suggestion_is_not_asked_again(self):
+        self.llm.result = {
+            "reply": "The user is experiencing issues with the package in Project PM Agent kanban check. I will update the task to reflect this issue.",
+            "actions": [{
+                "type": "update_task",
+                "task_id": 102,
+                "project_id": 18,
+                "is_blocked": True,
+                "blocked_note": "User is experiencing issues with the package",
+                "rationale": "Escalate in Taiga",
+            }],
+        }
+        self.login("anandhu.ka@ospyn.com")
+        first = self.client.post("/api/chat", json={"text": "The package issue should be updated"}).json()
+        self.assertIn("apply this in Taiga", first["reply"])
+        declined = self.client.post("/api/chat", json={"text": "no"}).json()
+        self.assertIn("will not ask again", declined["reply"])
+        again = self.client.post("/api/chat", json={"text": "what about the package issue"}).json()
+        self.assertIn("will not suggest it again", again["reply"])
+        self.assertNotIn("apply this in Taiga", again["reply"])
+        self.assertNotIn("I will update the task", again["reply"])
+        self.assertFalse(any(call[0] == "update_task" for call in self.taiga.calls))
+
+    def test_clear_chat_removes_the_messages(self):
+        self.login("abhinand.k@ospyn.com")
+        self.client.get("/api/chat")
+        self.client.post("/api/chat", json={"text": "hello from the test"})
+        cleared = self.client.post("/api/chat/clear").json()["messages"]
+        self.assertFalse(any("hello from the test" in message["body"] for message in cleared))
+        self.assertTrue(cleared)
+
+    def test_a_tiny_voice_clip_is_rejected(self):
+        self.login("anandhu.ka@ospyn.com")
+        response = self.client.post("/api/chat/voice", content=b"123", headers={"content-type": "audio/webm"})
+        self.assertEqual(response.status_code, 400)
+
     def test_developer_morning_message_lists_their_task(self):
         self.login("abhinand.k@ospyn.com")
         opening = self.client.get("/api/chat").json()["messages"][-1]["body"]
@@ -388,6 +562,115 @@ class ApiTests(Base):
         self.login("stranger@ospyn.com")
         self.assertEqual(self.client.get("/api/me").json()["user"]["role"], "")
         self.assertEqual(self.client.get("/api/dashboard").json()["projects"], [])
+
+
+class MailTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.taiga._tasks[0]["due_date"] = "2026-12-10"
+        self.taiga._tasks[1]["due_date"] = "2026-12-30"
+        self.taiga.notes[("task", 101)] = [
+            {"by": "Abhinand K", "at": "2026-12-07T06:00:00Z", "text": "Started the form."},
+            {"by": "Abhinand K", "at": "2026-12-08T06:00:00Z", "text": "The login API keeps returning 500, I cannot continue."},
+        ]
+        self.llm.result = {"keys": ["c0_0"], "items": ["Project Management Tool Task #11 Login page — Abhinand K: The login API keeps returning 500, I cannot continue."]}
+        self.today_mail = mock.patch("pm_agent.digest._today", return_value=date(2026, 12, 9))
+        self.today_mail.start()
+        self.pipeline = Pipeline(self.services, inline=True)
+        self.pipeline.sync_projects(force=True)
+        store.update_project(18, slug="pmt")
+
+    def tearDown(self):
+        self.today_mail.stop()
+        super().tearDown()
+
+    def test_developer_mail_is_task_wise_with_deadline_status_issue_and_chat_link(self):
+        from pm_agent import digest
+
+        mail = digest.developer_mail(self.pipeline, store.get_user("abhinand.k@ospyn.com"))
+        html = mail["html"]
+        self.assertEqual(mail["to"], ["abhinand.k@ospyn.com"])
+        self.assertEqual(mail["from"], "anandhu.ka@ospyn.com")
+        self.assertIn("Login page", html)
+        self.assertNotIn("Payment API", html)
+        self.assertIn("In progress", html)
+        self.assertIn("Due tomorrow", html)
+        self.assertIn("Issue: ", html)
+        self.assertIn("login API keeps returning 500", html)
+        self.assertNotIn("Started the form", html)
+        self.assertIn("/project/pmt/task/11", html)
+        self.assertIn("login_hint=abhinand.k%40ospyn.com", html)
+        self.assertIn("Open my PM Agent chat", html)
+        self.assertIn("1 pending", mail["subject"])
+
+    def test_developer_mail_goes_out_once_a_day(self):
+        from pm_agent import digest
+
+        first = digest.send_developer_mails(self.pipeline)
+        self.assertIn("abhinand.k@ospyn.com", first)
+        self.assertNotIn("john.b@ospyn.com", first)
+        self.assertNotIn("anandhu.ka@ospyn.com", first)
+        self.assertTrue(self.gmail.sent[0]["html"])
+        self.assertEqual(digest.send_developer_mails(self.pipeline), [])
+
+    def test_manager_mail_lists_each_person_blockers_and_summary_from_admin(self):
+        from pm_agent import digest
+
+        store.upsert_user("pm.one@ospyn.com", "PM One", "pm")
+        sent = digest.send_manager_mail(self.pipeline)
+        self.assertIn("john.b@ospyn.com", sent)
+        self.assertIn("pm.one@ospyn.com", sent)
+        mail = self.gmail.sent[0]
+        self.assertEqual(mail["from"], "anandhu.ka@ospyn.com")
+        html = mail["html"]
+        for text in ("Project summary", "Needs attention", "Blockers", "Each person", "Abhinand K", "Adithya A K", "Payment API"):
+            self.assertIn(text, html)
+        self.assertIn("Login page in Project Management Tool.", html)
+        self.assertEqual(digest.send_manager_mail(self.pipeline), [])
+
+    def test_a_blocker_counts_only_for_its_own_project(self):
+        from pm_agent import digest
+
+        self.taiga.catalog.append({"id": 30, "name": "Project", "slug": "short"})
+        self.pipeline.sync_projects(force=True)
+        html = digest.manager_mail(self.pipeline, recipient={"email": "anandhu.ka@ospyn.com"})["html"]
+        self.assertEqual(html.count("Needs attention"), 1)
+
+
+class AttributionTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.pipeline = Pipeline(self.services, inline=True)
+        self.pipeline.sync_projects(force=True)
+
+    def _comment_proposal(self):
+        return store.create_proposal(
+            kind="chat",
+            summary="comment",
+            actions=[{"type": "comment_task", "payload": {"task_id": 101, "project_id": 18, "comment": "Login form is done."}}],
+        )
+
+    def test_shared_login_signs_the_comment_with_the_person(self):
+        self.pipeline.apply(self._comment_proposal(), "abhinand.k@ospyn.com")
+        comment = [call for call in self.taiga.calls if call[0] == "update_task"][-1][2]["comment"]
+        self.assertIn("Login form is done.", comment)
+        self.assertIn("Abhinand K (via PM Agent)", comment)
+
+    def test_personal_login_writes_as_the_person(self):
+        personal = FakeTaiga()
+        self.services.taiga_as = lambda email: personal if email == "abhinand.k@ospyn.com" else None
+        self.pipeline.apply(self._comment_proposal(), "abhinand.k@ospyn.com")
+        self.assertFalse(any(call[0] == "update_task" for call in self.taiga.calls))
+        comment = [call for call in personal.calls if call[0] == "update_task"][-1][2]["comment"]
+        self.assertEqual(comment, "Login form is done.")
+
+    def test_taiga_tokens_are_stored_encrypted(self):
+        store.save_taiga_login("abhinand.k@ospyn.com", username="abhinand", full_name="Abhinand K", taiga_user_id=9, token="tok-123", refresh="ref-456")
+        with db.connect() as conn:
+            raw = conn.execute("SELECT secret FROM taiga_logins").fetchone()["secret"]
+        self.assertNotIn("tok-123", raw)
+        self.assertEqual(store.get_taiga_login("abhinand.k@ospyn.com", with_tokens=True)["token"], "tok-123")
+        self.assertNotIn("token", store.get_taiga_login("abhinand.k@ospyn.com"))
 
 
 if __name__ == "__main__":

@@ -65,6 +65,106 @@ def me(request: Request):
     return {"signed_in": user is not None, "user": user, "project": settings.PROJECT_NAME}
 
 
+class TaigaLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=400)
+
+
+def _taiga_status(email: str) -> dict:
+    login = store.get_taiga_login(email)
+    if not login:
+        return {"connected": False, "taiga_url": settings.TAIGA_URL}
+    return {
+        "connected": True,
+        "taiga_url": settings.TAIGA_URL,
+        "username": login["username"],
+        "full_name": login["full_name"],
+        "connected_at": login["connected_at"],
+    }
+
+
+@router.get("/me/taiga")
+def my_taiga(user: dict = Depends(require_user)):
+    return _taiga_status(user["email"])
+
+
+@router.post("/me/taiga")
+def connect_my_taiga(body: TaigaLoginIn, request: Request, user: dict = Depends(require_user)):
+    from pm_agent.taiga import TaigaClient, TaigaError
+
+    try:
+        found = TaigaClient.sign_in(body.username.strip(), body.password)
+    except TaigaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Taiga is not reachable: {str(exc)[:200]}")
+    store.save_taiga_login(
+        user["email"],
+        username=found["username"],
+        full_name=found["full_name"],
+        taiga_user_id=found["id"],
+        token=found["token"],
+        refresh=found["refresh"],
+    )
+    store.log(user["email"], "taiga", f"{user['name']} connected Taiga as {found['username']}")
+    return _taiga_status(user["email"])
+
+
+@router.delete("/me/taiga")
+def disconnect_my_taiga(user: dict = Depends(require_user)):
+    store.delete_taiga_login(user["email"])
+    store.log(user["email"], "taiga", f"{user['name']} disconnected Taiga")
+    return _taiga_status(user["email"])
+
+
+# ── scheduled mail ──
+
+
+@router.get("/mail/schedule")
+def mail_schedule(user: dict = Depends(require_user)):
+    require_manager(user)
+    developer, manager = settings.DEVELOPER_MAIL_TIME, settings.MANAGER_MAIL_TIME
+    return {
+        "enabled": settings.SCHEDULED_MAIL,
+        "days": settings.MAIL_DAYS,
+        "developer_time": f"{developer[0]:02d}:{developer[1]:02d}",
+        "manager_time": f"{manager[0]:02d}:{manager[1]:02d}",
+        "developer_from": settings.AGENT_EMAIL,
+        "manager_from": settings.ADMIN_EMAIL,
+        "timezone": str(settings.TIMEZONE),
+    }
+
+
+@router.get("/mail/preview/{kind}")
+def mail_preview(kind: Literal["developer", "manager"], request: Request, email: str = "", user: dict = Depends(require_user)):
+    """The mail as it would go out now. Nothing is sent."""
+    from fastapi.responses import HTMLResponse
+
+    from pm_agent import digest
+
+    require_manager(user)
+    if kind == "developer":
+        person = store.get_user(email) if email else next((u for u in store.list_users() if u["role"] == "developer" and u["active"]), None)
+        if not person:
+            _not_found("Developer")
+        mail = digest.developer_mail(pipeline(request), person)
+    else:
+        mail = digest.manager_mail(pipeline(request), recipient=user)
+    if mail is None:
+        return HTMLResponse("<p style='font-family:system-ui;padding:2rem'>Nothing to send for this person today.</p>")
+    return HTMLResponse(mail["html"])
+
+
+@router.post("/mail/send/{kind}")
+def mail_send_now(kind: Literal["developer", "manager"], request: Request, user: dict = Depends(require_user)):
+    from pm_agent import digest
+
+    require_admin(user)
+    sent = digest.send_developer_mails(pipeline(request), force=True) if kind == "developer" else digest.send_manager_mail(pipeline(request), force=True)
+    store.log(user["email"], "mail", f"Sent the {kind} mail now to {len(sent)} people")
+    return {"sent": sent}
+
+
 # ── dashboard and board ──
 
 
@@ -128,6 +228,15 @@ def get_chat(request: Request, user: dict = Depends(require_user)):
     return {"messages": store.list_messages(user["email"])}
 
 
+@router.post("/chat/clear")
+def clear_chat(request: Request, user: dict = Depends(require_user)):
+    from pm_agent import chat
+
+    store.clear_messages(user["email"])
+    chat.ensure_brief(pipeline(request), user)
+    return {"messages": store.list_messages(user["email"])}
+
+
 @router.post("/chat")
 def post_chat(body: ChatIn, request: Request, user: dict = Depends(require_user)):
     from pm_agent import chat
@@ -136,6 +245,22 @@ def post_chat(body: ChatIn, request: Request, user: dict = Depends(require_user)
     if not text:
         raise HTTPException(status_code=422, detail="Say something first.")
     return chat.answer(pipeline(request), user, text)
+
+
+@router.post("/chat/voice")
+async def post_voice(request: Request, user: dict = Depends(require_user)):
+    from pm_agent import chat
+
+    audio = await request.body()
+    if len(audio) < 800:
+        raise HTTPException(status_code=400, detail="No speech was recorded. Hold Speak, talk, then press Stop.")
+    try:
+        text = chat.transcribe(audio, request.headers.get("content-type") or "audio/webm")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not hear that: {str(exc)[:180]}") from exc
+    if not text:
+        raise HTTPException(status_code=400, detail="No words were picked up. Try again.")
+    return {"text": text}
 
 
 # ── meetings ──
