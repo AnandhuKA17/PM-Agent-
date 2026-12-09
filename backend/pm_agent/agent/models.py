@@ -21,6 +21,7 @@ class TaigaActionDraft(BaseModel):
     comment: str | None = Field(default=None, description="Comment text for comment_task, or a note added with update_task.")
     is_blocked: bool | None = Field(default=None, description="true to mark the task blocked, false to unblock it.")
     blocked_note: str | None = Field(default=None, description="Why the task is blocked.")
+    project_id: int | None = Field(default=None, description="Taiga project id from the project list. Required when more than one project is in the meeting.")
 
 
 class PersonUpdate(BaseModel):
@@ -47,3 +48,5 @@ class BlockerAnalysis(BaseModel):
     escalate_to: list[str] = Field(default_factory=list, description="Emails from the escalation contact list.")
     email_subject: str = ""
     email_body: str = ""
+    project_id: int | None = Field(default=None, description="Project this blocker belongs to, when the description makes it clear.")
+    task_id: int | None = Field(default=None, description="Open task id this blocker is about, when one matches.")

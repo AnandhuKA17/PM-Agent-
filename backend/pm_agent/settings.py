@@ -31,7 +31,6 @@ OPENAI_MODEL = _env("OPENAI_MODEL", "gpt-4o-mini")
 TAIGA_API_URL = _env("TAIGA_API_URL").rstrip("/")
 TAIGA_USERNAME = _env("TAIGA_USERNAME")
 TAIGA_PASSWORD = _env("TAIGA_PASSWORD")
-TAIGA_PROJECT_ID = int(_env("TAIGA_PROJECT_ID", "18"))
 TAIGA_URL = _env("TAIGA_URL", "https://taiga.ai.ospyn.com").rstrip("/")
 
 # Sign-in client for the web app, and the mailbox token that reads Read.ai recaps and sends mail.

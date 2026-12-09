@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CheckCircle2, RefreshCw } from "lucide-react";
-import { api, type Blocker, type Proposal } from "../api";
+import { api, canReview, type Blocker, type Proposal } from "../api";
 import { useResource, useToast, useUser } from "../hooks";
 import { formatDate, timeAgo } from "../format";
 import { Alert, Badge, Button, Card, Field, Loading, PageHeader } from "../components/ui";
@@ -26,7 +26,8 @@ export default function BlockerDetail() {
   if (loading) return <Loading />;
   if (error || !data) return <Alert>{error || "Blocker not found."}</Alert>;
 
-  const canResolve = data.status !== "resolved" && (user.is_admin || data.reporter_email === user.email);
+  const review = canReview(user);
+  const canResolve = data.status !== "resolved" && (review || data.reporter_email === user.email);
   const fullProposal = data.proposal && "actions" in data.proposal ? (data.proposal as Proposal) : null;
 
   async function reanalyze() {
@@ -47,7 +48,7 @@ export default function BlockerDetail() {
       <PageHeader
         title={data.title}
         subtitle={<>Reported by {data.reporter_name} · {timeAgo(data.created_at)} · <Badge value={data.severity} /> <Badge value={data.status} /></>}
-        actions={user.is_admin && data.status !== "analyzing" && data.status !== "resolved" && (
+        actions={review && data.status !== "analyzing" && data.status !== "resolved" && (
           <Button icon={<RefreshCw size={15} />} busy={busy} onClick={reanalyze}>Analyse again</Button>
         )}
       />
@@ -65,9 +66,10 @@ export default function BlockerDetail() {
         </Card>
         <Card title="Status">
           {data.status === "analyzing" ? <Loading label="The agent is looking at it" /> : <p>{MEMBER_STATUS[data.status] ?? data.status}</p>}
-          {data.analysis?.summary && user.is_admin && <p className="lead">{data.analysis.summary}</p>}
-          {user.is_admin && data.analysis?.notes?.map((note, i) => <p key={i} className="muted small">{note}</p>)}
-          {data.error && user.is_admin && <Alert>{data.error}</Alert>}
+          {data.analysis?.summary && review && <p className="lead">{data.analysis.summary}</p>}
+          {review && data.analysis?.notes?.map((note, i) => <p key={i} className="muted small">{note}</p>)}
+          {data.error && review && <Alert>{data.error}</Alert>}
+          {review && data.status !== "resolved" && <EscalateButton blockerId={data.id} onDone={reload} />}
           {canResolve && <ResolveForm blocker={data} onDone={reload} />}
         </Card>
       </div>
@@ -75,6 +77,24 @@ export default function BlockerDetail() {
       {fullProposal && <ProposalPanel proposal={fullProposal} onChanged={reload} />}
     </>
   );
+}
+
+function EscalateButton({ blockerId, onDone }: { blockerId: number; onDone: () => Promise<void> }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  async function escalate() {
+    setBusy(true);
+    try {
+      await api(`/api/blockers/${blockerId}/escalate`, { json: {} });
+      toast("ok", "Escalation email drafted. It sends only after you apply the review.");
+      await onDone();
+    } catch (exc) {
+      toast("error", (exc as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Button variant="secondary" busy={busy} icon={<RefreshCw size={15} />} onClick={escalate}>Draft escalation email</Button>;
 }
 
 function ResolveForm({ blocker, onDone }: { blocker: Blocker; onDone: () => Promise<void> }) {

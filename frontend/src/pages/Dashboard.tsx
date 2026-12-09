@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertOctagon, CalendarCheck, ClipboardCheck, Gauge, Lock } from "lucide-react";
-import type { Dashboard as DashboardData } from "../api";
+import { canReview, type Dashboard as DashboardData } from "../api";
 import { useResource, useUser } from "../hooks";
 import { firstName, formatDate, greeting, timeAgo } from "../format";
 import { Alert, Badge, Card, Empty, Loading, PageHeader, Progress } from "../components/ui";
@@ -15,9 +15,9 @@ export default function Dashboard() {
   if (loading) return <Loading />;
   if (error || !data) return <Alert title="Could not load the dashboard">{error}</Alert>;
 
-  const sprint = data.sprint;
+  const review = canReview(user);
   const latest = data.meetings[0];
-  const behind = sprint?.tasks_pct != null && sprint.expected_pct != null && sprint.tasks_pct + 10 < sprint.expected_pct;
+  const blockedTotal = data.projects.reduce((sum, project) => sum + (project.blocked_count || 0), 0);
 
   return (
     <>
@@ -25,51 +25,84 @@ export default function Dashboard() {
         title={`${greeting()}, ${firstName(user.name)}`}
         subtitle={new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
         actions={
-          <Link className="btn btn-primary" to="/blockers?new=1">
-            <AlertOctagon size={16} /> Report a blocker
+          <Link className="btn btn-primary" to="/">
+            <AlertOctagon size={16} /> Ask in chat
           </Link>
         }
       />
 
       {data.board_error && <Alert tone="warn" title="Taiga is unavailable">{data.board_error}</Alert>}
-      {user.is_admin && !data.mailbox_connected && (
+      {review && !data.mailbox_connected && (
         <Alert tone="warn" title="Gmail is not connected">
           Run <code>python -m pm_agent auth</code> on the server so Read.ai recaps can be read and status mail sent.
         </Alert>
       )}
 
       <div className="stats">
-        <Stat icon={<Gauge size={18} />} label={sprint?.name ?? "Sprint"} value={sprint?.tasks_pct != null ? `${sprint.tasks_pct}%` : "—"}
-          note={sprint?.day ? `Day ${sprint.day} of ${sprint.total_days}` : "No active sprint"} tone={behind ? "warn" : undefined} />
-        {user.is_admin && (
+        <Stat icon={<Gauge size={18} />} label="Projects" value={String(data.projects.length)} note={review ? "Every active project" : "Projects you belong to"} to="/projects" />
+        {review && (
           <Stat icon={<ClipboardCheck size={18} />} label="Waiting for review" value={String(data.pending_reviews)}
-            note={data.pending_reviews ? "Open the review queue" : "Nothing to approve"} to="/review" tone={data.pending_reviews ? "accent" : undefined} />
+            note={data.pending_reviews ? "Confirm it in the chat" : "Nothing waiting"} to="/" tone={data.pending_reviews ? "accent" : undefined} />
         )}
         <Stat icon={<AlertOctagon size={18} />} label="Open blockers" value={String(data.open_blockers.length)}
-          note={data.open_blockers.length ? "Raised by the team" : "All clear"} to="/blockers" tone={data.open_blockers.length ? "bad" : undefined} />
-        <Stat icon={<Lock size={18} />} label="Blocked in Taiga" value={String(data.blocked_tasks.length)} note="Tasks flagged as blocked" />
+          note={data.open_blockers.length ? "Raised in the chat" : "All clear"} to="/" tone={data.open_blockers.length ? "bad" : undefined} />
+        <Stat icon={<Lock size={18} />} label="Blocked in Taiga" value={String(blockedTotal)} note="Tasks flagged as blocked" />
       </div>
 
-      <div className="grid-2">
-        <Card title="Sprint progress">
-          {sprint ? (
-            <div className="sprint">
-              <div className="sprint-dates">
-                {formatDate(sprint.start)} – {formatDate(sprint.end)}
-              </div>
-              <Meter label="Tasks done" value={sprint.tasks_pct} detail={`${sprint.tasks_done} of ${sprint.tasks_total}`} marker={sprint.expected_pct} tone={behind ? "warn" : "ok"} />
-              {sprint.points_total > 0 && (
-                <Meter label="Story points" value={sprint.points_pct} detail={`${sprint.points_done} of ${sprint.points_total}`} marker={sprint.expected_pct} />
-              )}
-              <Meter label="Time elapsed" value={sprint.expected_pct} detail={`Day ${sprint.day} of ${sprint.total_days}`} tone="accent" />
-              {behind && <p className="note-warn">Task completion is more than 10 points behind the calendar.</p>}
-            </div>
+      <Card title={review ? "Projects" : "Your projects"} actions={<Link to="/projects" className="link">Open</Link>}>
+        {data.projects.length ? (
+          <div className="project-grid">
+            {data.projects.map((project) => {
+              const behind = project.sprint?.tasks_pct != null && project.sprint.expected_pct != null && project.sprint.tasks_pct + 10 < project.sprint.expected_pct;
+              return (
+                <Link key={project.id} to={`/projects/${project.id}`} className="project-card">
+                  <div className="row-between">
+                    <strong>{project.name}</strong>
+                    {!project.active && <Badge value="dismissed" label="Paused" />}
+                  </div>
+                  {project.board_error ? (
+                    <p className="muted small">{project.board_error}</p>
+                  ) : project.sprint ? (
+                    <>
+                      <div className="muted small">{project.sprint.name} · day {project.sprint.day} of {project.sprint.total_days}</div>
+                      <Progress value={project.sprint.tasks_pct} marker={project.sprint.expected_pct} tone={behind ? "warn" : "ok"} />
+                      <div className="muted small">{project.sprint.tasks_pct ?? 0}% of tasks · {project.open_blockers || 0} open blockers · {project.blocked_count || 0} blocked</div>
+                    </>
+                  ) : (
+                    <p className="muted small">No sprint covering today.</p>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+        ) : (
+          <Empty title="No projects yet">{review ? "Add a Taiga project from the Projects page." : "You are not a member of a managed project."}</Empty>
+        )}
+      </Card>
+
+      {!review && (
+        <Card title="Your tasks">
+          {data.my_tasks.length ? (
+            <ul className="list">
+              {data.my_tasks.map((task) => (
+                <li key={`${task.project_id}-${task.id}`}>
+                  <Link to={`/projects/${task.project_id}`} className="list-main">
+                    <strong>#{task.ref} {task.subject}</strong>
+                    <span className="muted small">{task.project_name} · {task.status}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
           ) : (
-            <Empty title="No active sprint">Create a sprint in Taiga covering today's date.</Empty>
+            <Empty title="Nothing assigned to you" />
           )}
         </Card>
+      )}
 
-        <Card title="Latest standup" actions={user.is_admin && <Link to="/meetings" className="link">All standups</Link>}>
+      <div className="grid-2">
+        {review && (
+
+        <Card title="Latest standup" actions={<Link to="/" className="link">Ask in chat</Link>}>
           {latest ? (
             <div className="latest">
               <div className="row-between">
@@ -79,13 +112,13 @@ export default function Dashboard() {
                 </div>
                 <Badge value={latest.status} />
               </div>
-              {latest.status === "review" && user.is_admin && (
-                <Link to={`/meetings/${latest.id}`} className="btn btn-primary btn-block">Review proposed changes</Link>
+              {latest.status === "review" && (
+                <Link to="/" className="btn btn-primary btn-block">Continue in chat</Link>
               )}
               <ul className="list compact">
                 {data.meetings.slice(1).map((m) => (
                   <li key={m.id}>
-                    {user.is_admin ? <Link to={`/meetings/${m.id}`}>{m.title}</Link> : <span>{m.title}</span>}
+                    <span>{m.title}</span>
                     <span className="muted small">{formatDate(m.meeting_date)}</span>
                   </li>
                 ))}
@@ -97,13 +130,14 @@ export default function Dashboard() {
             </Empty>
           )}
         </Card>
+        )}
 
-        <Card title="Open blockers" actions={<Link to="/blockers" className="link">View all</Link>}>
+        <Card title="Open blockers" actions={<Link to="/" className="link">Ask in chat</Link>}>
           {data.open_blockers.length ? (
             <ul className="list">
               {data.open_blockers.map((b) => (
                 <li key={b.id}>
-                  <Link to={`/blockers/${b.id}`} className="list-main">
+                  <Link to="/" className="list-main">
                     <strong>{b.title}</strong>
                     <span className="muted small">{b.reporter_name} · {timeAgo(b.created_at)}</span>
                   </Link>
@@ -142,7 +176,7 @@ export default function Dashboard() {
               <li key={a.id} className={`timeline-${a.kind}`}>
                 <span className="timeline-dot" />
                 <div>
-                  {a.link && (user.is_admin || a.link.startsWith("/blockers")) ? <Link to={a.link}>{a.message}</Link> : a.message}
+                  {a.link && (review || a.link.startsWith("/blockers") || a.link.startsWith("/projects")) ? <Link to={a.link}>{a.message}</Link> : a.message}
                   <div className="muted small">{timeAgo(a.at)}</div>
                 </div>
               </li>
@@ -171,14 +205,3 @@ function Stat({ icon, label, value, note, to, tone }: { icon: ReactNode; label: 
   return to ? <Link to={to} className={className}>{body}</Link> : <div className={className}>{body}</div>;
 }
 
-function Meter({ label, value, detail, marker, tone }: { label: string; value: number | null; detail: string; marker?: number | null; tone?: "accent" | "ok" | "warn" }) {
-  return (
-    <div className="meter">
-      <div className="row-between small">
-        <span>{label}</span>
-        <span className="muted">{detail}{value != null ? ` · ${value}%` : ""}</span>
-      </div>
-      <Progress value={value} marker={marker} tone={tone} />
-    </div>
-  );
-}

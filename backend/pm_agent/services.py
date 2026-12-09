@@ -16,10 +16,10 @@ from pm_agent.db import now_iso
 
 APPLY_ORDER = {"create_user_story": 0, "create_task": 1, "update_task": 2, "comment_task": 3, "send_email": 9}
 EDITABLE = {
-    "create_task": {"subject", "description", "assignee_email", "status", "user_story_id", "is_blocked", "blocked_note"},
-    "update_task": {"status", "assignee_email", "is_blocked", "blocked_note", "comment"},
-    "comment_task": {"comment"},
-    "create_user_story": {"subject", "description"},
+    "create_task": {"subject", "description", "assignee_email", "status", "user_story_id", "is_blocked", "blocked_note", "project_id"},
+    "update_task": {"status", "assignee_email", "is_blocked", "blocked_note", "comment", "project_id", "task_id", "task_label"},
+    "comment_task": {"comment", "project_id", "task_id", "task_label"},
+    "create_user_story": {"subject", "description", "project_id"},
     "send_email": {"to", "cc", "subject", "body"},
 }
 
@@ -54,7 +54,8 @@ class Pipeline:
         self.services = services or Services()
         self.inline = inline
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pm-job")
-        self._board_cache: tuple[float, dict] | None = None
+        self._board_cache: dict[int, tuple[float, dict]] = {}
+        self._synced_at = 0.0
         self._board_lock = threading.Lock()
         self._inbox_lock = threading.Lock()
 
@@ -73,13 +74,48 @@ class Pipeline:
 
     # ── board ──
 
-    def board(self, *, fresh: bool = False) -> dict:
+    def sync_projects(self, *, force: bool = False) -> list[dict]:
+        """Replace the local project list with the projects this Taiga login can open."""
+        if not force and self._synced_at and time.monotonic() - self._synced_at < 60:
+            return store.list_projects(active_only=True)
+        remote = self.services.taiga().list_projects()
+        seen: set[int] = set()
+        for item in remote:
+            project_id = item.get("id")
+            if not isinstance(project_id, int):
+                continue
+            seen.add(project_id)
+            store.upsert_project(
+                project_id,
+                name=(item.get("name") or f"Project {project_id}").strip(),
+                slug=item.get("slug") or "",
+                active=True,
+            )
+        for local in store.list_projects():
+            if local["id"] not in seen:
+                store.update_project(local["id"], active=False)
+        self._synced_at = time.monotonic()
+        self.forget_board()
+        return store.list_projects(active_only=True)
+
+    def board(self, project_id: int, *, fresh: bool = False) -> dict:
         with self._board_lock:
-            if not fresh and self._board_cache and time.monotonic() - self._board_cache[0] < 120:
-                return self._board_cache[1]
-            snapshot = board_module.snapshot(self.services.taiga())
-            self._board_cache = (time.monotonic(), snapshot)
+            cached = self._board_cache.get(project_id)
+            if not fresh and cached and time.monotonic() - cached[0] < 120:
+                return cached[1]
+            snapshot = board_module.snapshot(self.services.taiga(), project_id)
+            meta = store.get_project(project_id) or {}
+            snapshot["name"] = meta.get("name") or f"Project {project_id}"
+            snapshot["aliases"] = meta.get("aliases") or []
+            self._board_cache[project_id] = (time.monotonic(), snapshot)
             return snapshot
+
+    def forget_board(self, project_id: int | None = None) -> None:
+        with self._board_lock:
+            if project_id is None:
+                self._board_cache.clear()
+            else:
+                self._board_cache.pop(project_id, None)
 
     # ── meetings ──
 
@@ -123,6 +159,10 @@ class Pipeline:
         if meeting is None:
             return
         store.update_meeting(meeting_id, status="analyzing", error=None)
+        try:
+            self.sync_projects()
+        except Exception:
+            pass
         previous = store.proposal_for(meeting_id=meeting_id)
         try:
             result = flow.run(
@@ -148,14 +188,23 @@ class Pipeline:
 
     # ── blockers ──
 
-    def report_blocker(self, *, reporter: str, title: str, description: str, severity: str, task_id: int | None, needs: str) -> int:
+    def report_blocker(self, *, reporter: str, title: str, description: str, severity: str, task_id: int | None, needs: str, project_id: int | None = None) -> int:
+        try:
+            self.sync_projects()
+        except Exception:
+            pass
         label = ""
         if task_id:
-            try:
-                task = next((t for t in self.board()["open_tasks"] if t["id"] == task_id), None)
-                label = f"#{task['ref']} {task['subject']}" if task else ""
-            except Exception:
-                label = ""
+            search = [project_id] if project_id else [project["id"] for project in store.list_projects(active_only=True)]
+            for candidate in search:
+                try:
+                    task = next((t for t in self.board(candidate)["open_tasks"] if t["id"] == task_id), None)
+                except Exception:
+                    task = None
+                if task:
+                    project_id = candidate
+                    label = f"#{task['ref']} {task['subject']}"
+                    break
         blocker_id = store.create_blocker(
             reporter_email=reporter,
             title=title,
@@ -164,6 +213,7 @@ class Pipeline:
             task_id=task_id,
             task_label=label,
             needs=needs,
+            project_id=project_id,
         )
         store.log(reporter, "blocker", f"{settings.display_name(reporter)} reported a {severity} blocker: {title}", f"/blockers/{blocker_id}")
         self.submit(self.analyze_blocker, blocker_id)
@@ -174,6 +224,10 @@ class Pipeline:
         if blocker is None:
             return
         store.update_blocker(blocker_id, status="analyzing", error=None)
+        try:
+            self.sync_projects()
+        except Exception:
+            pass
         try:
             llm = self.services.llm()
         except Exception:
@@ -198,7 +252,7 @@ class Pipeline:
         if unblock_task and blocker.get("task_id"):
             note = f"Blocker resolved by {settings.display_name(actor)}: {resolution or blocker['title']}"
             self.services.taiga().update_task(blocker["task_id"], {"is_blocked": False, "blocked_note": "", "comment": note})
-            self._board_cache = None
+            self.forget_board(blocker.get("project_id"))
         store.update_blocker(
             blocker_id, status="resolved", resolution=resolution, resolved_by=actor, resolved_at=now_iso()
         )
@@ -218,8 +272,17 @@ class Pipeline:
             allowed = EDITABLE.get(action["type"], set())
             payload = dict(action["payload"])
             for key, value in changes.items():
-                if key in allowed:
+                if key not in allowed:
+                    continue
+                if key in {"project_id", "task_id", "user_story_id"}:
+                    payload[key] = int(value) if value not in (None, "") else None
+                else:
                     payload[key] = value
+            if payload.get("project_id"):
+                payload["needs_project"] = False
+                project = store.get_project(int(payload["project_id"]))
+                if project:
+                    payload["project_name"] = project["name"]
             fields["payload"] = payload
         if fields:
             store.update_action(action_id, **fields)
@@ -244,10 +307,14 @@ class Pipeline:
         if proposal["status"] not in {"pending", "partial"}:
             raise ValueError(f"This proposal is already {proposal['status']}.")
         taiga = self.services.taiga()
-        project_id = settings.TAIGA_PROJECT_ID
-        lookup = _Lookup(taiga, project_id)
+        lookups: dict[int, _Lookup] = {}
         applied_lines: list[str] = []
         failures = 0
+
+        def lookup_for(project_id: int) -> _Lookup:
+            if project_id not in lookups:
+                lookups[project_id] = _Lookup(taiga, project_id)
+            return lookups[project_id]
 
         ordered = sorted(proposal["actions"], key=lambda a: (APPLY_ORDER.get(a["type"], 5), a["position"]))
         for action in ordered:
@@ -258,11 +325,16 @@ class Pipeline:
             if action["decision"] != "approve":
                 store.update_action(action["id"], status="skipped")
                 continue
+            if action["type"] != "send_email" and not action["payload"].get("project_id"):
+                failures += 1
+                store.update_action(action["id"], status="failed", error="Choose a project.")
+                continue
             try:
                 if action["type"] == "send_email":
                     result = self._send_email(action["payload"], applied_lines)
                 else:
-                    result = _apply_taiga(taiga, lookup, project_id, action["type"], action["payload"])
+                    project_id = int(action["payload"]["project_id"])
+                    result = _apply_taiga(taiga, lookup_for(project_id), project_id, action["type"], action["payload"])
                     applied_lines.append(result["line"])
                 store.update_action(action["id"], status="applied", result=result, error=None, applied_at=now_iso())
             except Exception as exc:
@@ -276,7 +348,7 @@ class Pipeline:
             store.update_meeting(proposal["meeting_id"], status="done" if status == "applied" else "review")
         if proposal.get("blocker_id") and status in {"applied", "partial"}:
             store.update_blocker(proposal["blocker_id"], status="actioned")
-        self._board_cache = None
+        self.forget_board()
         message = f"Applied {len(approved) - failures} of {len(approved)} actions for {proposal['source'].get('title')}"
         store.log(actor, "review", message + (f" ({failures} failed)" if failures else ""), f"/review/{proposal_id}")
         return store.get_proposal(proposal_id)
@@ -293,23 +365,143 @@ class Pipeline:
 
     # ── dashboard ──
 
-    def dashboard(self) -> dict:
+    def create_task(
+        self,
+        project_id: int,
+        *,
+        subject: str,
+        description: str,
+        assignee_email: str | None,
+        status: str | None,
+        user_story_id: int | None,
+        actor: str,
+    ) -> dict:
+        """A person typed this task, so it is created immediately rather than queued."""
+        taiga = self.services.taiga()
+        project = store.get_project(project_id) or {}
+        created = _apply_taiga(
+            taiga,
+            _Lookup(taiga, project_id),
+            project_id,
+            "create_task",
+            {
+                "subject": subject,
+                "description": description,
+                "assignee_email": assignee_email,
+                "status": status,
+                "user_story_id": user_story_id,
+                "project_name": project.get("name") or "",
+            },
+        )
+        self.forget_board(project_id)
+        store.log(actor, "task", created["line"], f"/projects/{project_id}")
+        return created
+
+    def escalate_blocker(self, blocker_id: int, actor: str) -> dict:
+        blocker = store.get_blocker(blocker_id)
+        if blocker is None:
+            raise KeyError(blocker_id)
+        from pm_agent.agent import plan
+
+        email = plan.escalation_email(blocker, store.get_settings())
+        if email is None:
+            raise ValueError("Add at least one escalation contact in Settings first.")
+        proposal = store.proposal_for(blocker_id=blocker_id)
+        if proposal and proposal["status"] in {"pending", "partial"}:
+            pending_mail = any(a["type"] == "send_email" and a["status"] == "pending" for a in proposal["actions"])
+            if not pending_mail:
+                store.add_action(proposal["id"], email)
+            store.log(actor, "blocker", f"Escalation email drafted for {blocker['title']}", f"/blockers/{blocker_id}")
+            return store.get_proposal(proposal["id"])
+        proposal_id = store.create_proposal(
+            kind="blocker", blocker_id=blocker_id, summary=f"Escalation: {blocker['title']}", actions=[email]
+        )
+        if blocker["status"] not in {"resolved"}:
+            store.update_blocker(blocker_id, status="awaiting_review")
+        store.log(actor, "blocker", f"Escalation email drafted for {blocker['title']}", f"/review/{proposal_id}")
+        return store.get_proposal(proposal_id)
+
+    def dashboard(self, user: dict) -> dict:
+        from pm_agent.access import READ_ALL, visible_project_ids
+
+        sync_error = ""
         try:
-            snapshot = self.board()
-            board_error = ""
+            self.sync_projects()
         except Exception as exc:
-            snapshot, board_error = None, str(exc)[:300]
-        meetings = store.list_meetings(limit=5)
+            sync_error = str(exc)[:300]
+        try:
+            taiga = self.services.taiga()
+        except Exception:
+            taiga = None
+        ids = visible_project_ids(user, taiga)
+        manager = user["role"] in READ_ALL
+        cards = []
+        blocked = []
+        board_errors = []
+        for project_id in ids:
+            project = store.get_project(project_id) or {"id": project_id, "name": str(project_id), "slug": "", "aliases": []}
+            try:
+                snap = self.board(project_id)
+                error = ""
+            except Exception as exc:
+                if _project_missing(exc):
+                    store.update_project(project_id, active=False)
+                    store.log("agent", "project", f"Removed {project['name']}: it is not a project this Taiga login can open.")
+                    continue
+                snap, error = None, str(exc)[:300]
+            if error:
+                board_errors.append(f"{project['name']}: {error}")
+            for task in ((snap or {}).get("blocked_tasks") or [])[:8]:
+                blocked.append({**task, "project_id": project_id, "project_name": project["name"]})
+            cards.append(
+                {
+                    "id": project_id,
+                    "name": project["name"],
+                    "slug": project.get("slug") or "",
+                    "aliases": project.get("aliases") or [],
+                    "sprint": (snap or {}).get("sprint"),
+                    "blocked_count": len((snap or {}).get("blocked_tasks") or []),
+                    "open_tasks": len((snap or {}).get("open_tasks") or []),
+                    "open_blockers": store.count_open_blockers(project_id),
+                    "board_error": error,
+                }
+            )
+        if manager:
+            blockers = store.list_blockers(open_only=True, limit=6)
+        else:
+            blockers = store.list_blockers(open_only=True, limit=6, project_ids=ids, reporter=user["email"])
         return {
-            "sprint": (snapshot or {}).get("sprint"),
-            "blocked_tasks": (snapshot or {}).get("blocked_tasks", [])[:8],
-            "board_error": board_error,
-            "pending_reviews": store.pending_count(),
-            "open_blockers": store.list_blockers(open_only=True, limit=6),
-            "meetings": meetings,
+            "view": "portfolio" if manager else "mine",
+            "projects": cards,
+            "sprint": next((card["sprint"] for card in cards if card.get("sprint")), None),
+            "blocked_tasks": blocked[:8],
+            "board_error": "; ".join([item for item in [sync_error, *board_errors] if item]),
+            "pending_reviews": store.pending_count() if user["role"] in {"admin", "pm"} else 0,
+            "open_blockers": blockers,
+            "meetings": store.list_meetings(limit=5) if user["role"] in {"admin", "pm"} else [],
+            "my_tasks": [] if manager else self._assigned_tasks(ids, user),
             "activity": store.recent_activity(limit=15),
             "mailbox_connected": settings.resolve_path(settings.GOOGLE_WORKSPACE_TOKEN).exists(),
         }
+
+    def _assigned_tasks(self, project_ids: list[int], user: dict) -> list[dict]:
+        name = (user.get("name") or "").casefold()
+        found = []
+        for project_id in project_ids:
+            try:
+                snap = self.board(project_id)
+            except Exception:
+                continue
+            for task in snap["open_tasks"]:
+                assignee = (task.get("assignee") or "").casefold()
+                if assignee and name and (assignee == name or name in assignee or assignee in name):
+                    found.append({**task, "project_id": project_id, "project_name": snap.get("name") or ""})
+        return found[:40]
+
+
+def _project_missing(exc: Exception) -> bool:
+    text = str(exc)
+    return "No Project matches" in text
 
 
 def _insert_changes(body: str, lines: list[str]) -> str:
@@ -356,10 +548,15 @@ class _Lookup:
         return self._statuses.get(name.casefold())
 
 
+def _named(payload: dict, text: str) -> str:
+    name = (payload.get("project_name") or "").strip()
+    return f"{name}: {text}" if name else text
+
+
 def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: dict) -> dict:
     if kind == "create_user_story":
         created = taiga.create_user_story(project_id, payload["subject"], payload.get("description", ""))
-        return {**created, "line": f"Created story #{created['ref']} {created['subject']}"}
+        return {**created, "line": _named(payload, f"Created story #{created['ref']} {created['subject']}")}
 
     if kind == "create_task":
         user_id, who = lookup.user_id(payload.get("assignee_email"))
@@ -379,7 +576,7 @@ def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: di
             line += f", assigned to {who}"
         elif payload.get("assignee_email"):
             line += f" (could not assign {who}: not a Taiga member)"
-        return {**created, "line": line}
+        return {**created, "line": _named(payload, line)}
 
     if kind == "update_task":
         fields: dict = {}
@@ -404,10 +601,10 @@ def _apply_taiga(taiga, lookup: _Lookup, project_id: int, kind: str, payload: di
         if not fields:
             raise ValueError("Nothing to update.")
         updated = taiga.update_task(payload["task_id"], fields)
-        return {**updated, "line": f"Updated {payload.get('task_label') or payload['task_id']}: {', '.join(notes)}"}
+        return {**updated, "line": _named(payload, f"Updated {payload.get('task_label') or payload['task_id']}: {', '.join(notes)}")}
 
     if kind == "comment_task":
         updated = taiga.comment_task(payload["task_id"], payload["comment"])
-        return {**updated, "line": f"Commented on {payload.get('task_label') or payload['task_id']}"}
+        return {**updated, "line": _named(payload, f"Commented on {payload.get('task_label') or payload['task_id']}")}
 
     raise ValueError(f"Unknown action type {kind}.")

@@ -94,6 +94,18 @@ class TaigaClient:
     def project(self, project_id: int) -> dict:
         return self._json("GET", f"/projects/{project_id}")
 
+    def list_projects(self) -> list[dict]:
+        return self._get_all("/projects")
+
+    def create_project(self, name: str, description: str = "") -> dict:
+        created = self._json(
+            "POST", "/projects", json={"name": name, "description": description, "is_private": True}
+        )
+        return {"id": created.get("id"), "name": created.get("name") or name, "slug": created.get("slug") or ""}
+
+    def roles(self, project_id: int) -> list[dict]:
+        return self._get_all("/roles", {"project": project_id})
+
     def slug(self, project_id: int) -> str:
         if project_id not in self._slugs:
             self._slugs[project_id] = self.project(project_id).get("slug") or str(project_id)
@@ -113,6 +125,37 @@ class TaigaClient:
 
     def memberships(self, project_id: int) -> list[dict]:
         return self._get_all("/memberships", {"project": project_id})
+
+    def _username_for(self, email: str) -> str:
+        """This Taiga invites by username, and only if that person already exists."""
+        local = email.split("@", 1)[0]
+        token = local.split(".")[0]
+        try:
+            found = self._json("GET", "/users", params={"search": token})
+        except Exception:
+            return local
+        if isinstance(found, dict):
+            found = found.get("results") or []
+        token_cf = token.casefold()
+        for user in found:
+            username = user.get("username") or ""
+            full = (user.get("full_name") or "").casefold()
+            if username.casefold() in {local.casefold(), token_cf} or token_cf in full.split():
+                return username
+        return local
+
+    def add_member(self, project_id: int, email: str, role_id: int) -> dict:
+        return self._json(
+            "POST",
+            "/memberships",
+            json={"project": project_id, "email": email, "username": self._username_for(email), "role": role_id},
+        )
+
+    def update_member_role(self, membership_id: int, role_id: int) -> dict:
+        return self._json("PATCH", f"/memberships/{membership_id}", json={"role": role_id})
+
+    def remove_member(self, membership_id: int) -> dict:
+        return self._json("DELETE", f"/memberships/{membership_id}")
 
     def task(self, task_id: int) -> dict:
         return self._json("GET", f"/tasks/{task_id}")

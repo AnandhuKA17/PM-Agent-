@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS blockers (
     task_label TEXT,
     severity TEXT NOT NULL,
     needs TEXT,
+    project_id INTEGER,
     status TEXT NOT NULL DEFAULT 'analyzing',
     analysis_json TEXT,
     error TEXT,
@@ -68,9 +69,34 @@ CREATE TABLE IF NOT EXISTS actions (
     error TEXT,
     applied_at TEXT
 );
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    email TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    body TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'chat',
+    proposal_id INTEGER,
+    created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activity (
     id INTEGER PRIMARY KEY,
@@ -91,6 +117,19 @@ def init(path: Path | None = None) -> None:
     _path.parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+    from pm_agent import store
+
+    store.seed()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(blockers)")}
+    if columns and "project_id" not in columns:
+        conn.execute("ALTER TABLE blockers ADD COLUMN project_id INTEGER")
+    project_columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+    if project_columns and "created_by" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN created_by TEXT NOT NULL DEFAULT ''")
 
 
 @contextmanager

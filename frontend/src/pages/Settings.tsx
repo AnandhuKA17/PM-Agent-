@@ -93,7 +93,7 @@ export default function Settings() {
         {env && (
           <Card title="Connections">
             <dl className="facts">
-              <dt>Taiga</dt><dd>{env.taiga_url} · project {env.taiga_project_id} · {env.taiga_user}</dd>
+              <dt>Taiga</dt><dd>{env.taiga_url} · {env.taiga_user} · {env.projects} projects from the account</dd>
               <dt>Gmail</dt><dd>{env.mailbox_connected ? <Badge value="applied" label="Connected" /> : <Badge value="failed" label="Not connected" />}</dd>
               <dt>Model</dt><dd>{env.model}</dd>
               <dt>Admins</dt><dd>{env.admins.join(", ")}</dd>

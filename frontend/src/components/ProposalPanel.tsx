@@ -24,6 +24,7 @@ export default function ProposalPanel({ proposal, onChanged }: { proposal: Propo
 
   const editable = proposal.status === "pending" || proposal.status === "partial";
   const remaining = actions.filter((a) => a.decision === "approve" && a.status !== "applied");
+  const needsProject = remaining.some((a) => a.type !== "send_email" && !a.payload.project_id);
 
   function patch(action: Action, body: { decision?: string; changes?: Record<string, unknown> }) {
     const saving = api<Action>(`/api/actions/${action.id}`, { method: "PATCH", json: body }).then(
@@ -75,7 +76,8 @@ export default function ProposalPanel({ proposal, onChanged }: { proposal: Propo
           Emails go out last and list the Taiga changes that were actually made.
         </p>
       )}
-      {options.error && editable && <Alert tone="warn">Taiga options could not be loaded ({options.error}). Status and assignee fields are free text.</Alert>}
+      {(options.error || options.data?.error) && editable && <Alert tone="warn">Some projects could not be loaded ({options.error || options.data?.error}).</Alert>}
+      {needsProject && editable && <Alert tone="warn">Choose a project on every approved Taiga action before applying.</Alert>}
 
       {actions.length ? (
         <div className="actions">
@@ -90,7 +92,7 @@ export default function ProposalPanel({ proposal, onChanged }: { proposal: Propo
       {editable && actions.length > 0 && (
         <div className="proposal-footer">
           <Button variant="ghost" busy={busy === "reject"} disabled={Boolean(busy)} onClick={dismiss}>Dismiss all</Button>
-          <Button variant="primary" busy={busy === "apply"} disabled={Boolean(busy) || !remaining.length} onClick={apply} icon={<CheckCircle2 size={16} />}>
+          <Button variant="primary" busy={busy === "apply"} disabled={Boolean(busy) || !remaining.length || needsProject} onClick={apply} icon={<CheckCircle2 size={16} />}>
             {proposal.status === "partial" ? "Retry" : "Apply"} {remaining.length} approved action{remaining.length === 1 ? "" : "s"}
           </Button>
         </div>
@@ -111,8 +113,9 @@ function ActionCard({ action, editable, options, onPatch }: {
   const on = action.decision === "approve";
   const target = action.type === "send_email" ? (p.to || []).join(", ") : p.task_label || p.subject || "";
 
+  const needsProject = action.type !== "send_email" && !p.project_id;
   return (
-    <article className={`action ${on ? "" : "action-off"} action-${action.status}`}>
+    <article className={`action ${on ? "" : "action-off"} action-${action.status} ${needsProject ? "action-needs" : ""}`}>
       <header className="action-head">
         <div className={`action-icon action-icon-${action.type}`}><Icon size={16} /></div>
         <div className="action-title">
@@ -151,6 +154,28 @@ function ActionFields({ action, editable, options, onChange }: {
   onChange: (changes: Record<string, unknown>) => void;
 }) {
   const p = action.payload;
+  const projectId = p.project_id as number | null | undefined;
+  const statuses = (projectId && options?.statuses?.[String(projectId)]) || [];
+  const members = (options?.members || []).filter((member) => member.project_id === projectId && member.email);
+  const tasks = (options?.tasks || []).filter((task) => !projectId || task.project_id === projectId);
+  const projectField = action.type !== "send_email" && (
+    <Field label="Project">
+      <select
+        value={projectId ?? ""}
+        disabled={!editable}
+        onChange={(event) => {
+          const next = event.target.value ? Number(event.target.value) : null;
+          const taskStillFits = options?.tasks.some((task) => task.id === p.task_id && task.project_id === next);
+          onChange(taskStillFits || action.type === "create_task" || action.type === "create_user_story" ? { project_id: next } : { project_id: next, task_id: null, task_label: "" });
+        }}
+      >
+        <option value="">Choose a project</option>
+        {(options?.projects || []).map((project) => (
+          <option key={project.id} value={project.id}>{project.name}</option>
+        ))}
+      </select>
+    </Field>
+  );
   const text = (key: string, label: string, multiline = false, rows = 3) => (
     <Field label={label}>
       <EditText value={p[key] ?? ""} disabled={!editable} multiline={multiline} rows={rows} onCommit={(value) => onChange({ [key]: value })} />
@@ -159,27 +184,35 @@ function ActionFields({ action, editable, options, onChange }: {
 
   const status = (
     <Field label="Status">
-      {options ? (
-        <select value={p.status ?? ""} disabled={!editable} onChange={(e) => onChange({ status: e.target.value || null })}>
-          <option value="">{action.type === "create_task" ? "Default" : "No change"}</option>
-          {options.statuses.map((s) => <option key={s}>{s}</option>)}
-        </select>
-      ) : (
-        <EditText value={p.status ?? ""} disabled={!editable} onCommit={(value) => onChange({ status: value || null })} />
-      )}
+      <select value={p.status ?? ""} disabled={!editable || !projectId} onChange={(e) => onChange({ status: e.target.value || null })}>
+        <option value="">{action.type === "create_task" ? "Default" : "No change"}</option>
+        {statuses.map((item) => <option key={item}>{item}</option>)}
+      </select>
     </Field>
   );
 
   const assignee = (
     <Field label="Assignee">
-      {options ? (
-        <select value={p.assignee_email ?? ""} disabled={!editable} onChange={(e) => onChange({ assignee_email: e.target.value || null })}>
-          <option value="">{action.type === "create_task" ? "Unassigned" : "No change"}</option>
-          {options.team.map((m) => <option key={m.email} value={m.email}>{m.name}</option>)}
-        </select>
-      ) : (
-        <EditText value={p.assignee_email ?? ""} disabled={!editable} onCommit={(value) => onChange({ assignee_email: value || null })} />
-      )}
+      <select value={p.assignee_email ?? ""} disabled={!editable || !projectId} onChange={(e) => onChange({ assignee_email: e.target.value || null })}>
+        <option value="">{action.type === "create_task" ? "Unassigned" : "No change"}</option>
+        {members.map((member) => <option key={member.email} value={member.email}>{member.name || member.email}</option>)}
+      </select>
+    </Field>
+  );
+
+  const task = (action.type === "update_task" || action.type === "comment_task") && (
+    <Field label="Task">
+      <select
+        value={p.task_id ?? ""}
+        disabled={!editable || !projectId}
+        onChange={(event) => {
+          const chosen = tasks.find((item) => item.id === Number(event.target.value));
+          onChange({ task_id: chosen?.id ?? null, task_label: chosen ? `#${chosen.ref} ${chosen.subject}` : "" });
+        }}
+      >
+        <option value="">{p.task_label || "Choose a task"}</option>
+        {tasks.map((item) => <option key={item.id} value={item.id}>#{item.ref} {item.subject}</option>)}
+      </select>
     </Field>
   );
 
@@ -201,6 +234,7 @@ function ActionFields({ action, editable, options, onChange }: {
     case "create_task":
       return (
         <div className="action-fields">
+          {projectField}
           {text("subject", "Subject")}
           {text("description", "Description", true)}
           <div className="form-row three">{assignee}{status}{blocked}</div>
@@ -210,16 +244,19 @@ function ActionFields({ action, editable, options, onChange }: {
     case "update_task":
       return (
         <div className="action-fields">
+          {projectField}
+          {task}
           <div className="form-row three">{status}{assignee}{blocked}</div>
           {p.is_blocked && text("blocked_note", "Blocked because")}
           {text("comment", "Comment", true, 2)}
         </div>
       );
     case "comment_task":
-      return <div className="action-fields">{text("comment", "Comment", true)}</div>;
+      return <div className="action-fields">{projectField}{task}{text("comment", "Comment", true)}</div>;
     case "create_user_story":
       return (
         <div className="action-fields">
+          {projectField}
           {text("subject", "Subject")}
           {text("description", "Description", true)}
         </div>

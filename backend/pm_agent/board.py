@@ -59,7 +59,7 @@ def task_line(task: dict) -> str:
     )
 
 
-def snapshot(taiga, project_id: int = settings.TAIGA_PROJECT_ID, today: date | None = None) -> dict:
+def snapshot(taiga, project_id: int, today: date | None = None) -> dict:
     today = today or datetime.now(settings.TIMEZONE).date()
     milestones = taiga.milestones(project_id)
     raw_tasks = taiga.tasks(project_id)

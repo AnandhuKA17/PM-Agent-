@@ -9,7 +9,7 @@ import secrets
 import time
 import urllib.parse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from pm_agent import settings, store
@@ -52,23 +52,23 @@ def current_user(request: Request) -> dict | None:
     email = unseal(request.cookies.get(SESSION_COOKIE, ""), request.app.state.secret)
     if not email:
         return None
-    return {
-        "email": email,
-        "name": settings.display_name(email),
-        "is_admin": settings.is_admin(email),
-    }
+    from pm_agent.access import account, visible_project_ids
+
+    user = account(email)
+    if not user["role"]:
+        try:
+            taiga = request.app.state.pipeline.services.taiga()
+            if visible_project_ids(user, taiga):
+                user["role"] = "developer"
+        except Exception:
+            pass
+    return user
 
 
 def require_user(request: Request) -> dict:
     user = current_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="Sign in with Google first.")
-    return user
-
-
-def require_admin(user: dict = Depends(require_user)) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="Only the project manager can do this.")
     return user
 
 

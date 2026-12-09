@@ -1,4 +1,20 @@
-export type User = { email: string; name: string; is_admin: boolean };
+export type Role = "admin" | "pm" | "am" | "developer" | "";
+
+export type User = { email: string; name: string; role: Role; is_admin: boolean };
+
+export function canReview(user: User): boolean {
+  return user.role === "admin" || user.role === "pm";
+}
+
+export function canWrite(user: User): boolean {
+  return user.role === "admin" || user.role === "pm" || user.role === "developer";
+}
+
+export function canEdit(user: User): boolean {
+  return user.role === "admin" || user.role === "pm";
+}
+
+export type ChatMessage = { id: number; email: string; speaker: "user" | "agent"; body: string; kind: string; proposal_id: number | null; created_at: string };
 
 export type ActionType = "create_task" | "update_task" | "comment_task" | "create_user_story" | "send_email";
 
@@ -50,6 +66,23 @@ export type Meeting = MeetingSummary & {
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
+export type Project = {
+  id: number;
+  name: string;
+  slug: string;
+  aliases: string[];
+  active: boolean;
+  sprint?: Sprint | null;
+  board_error?: string;
+  blocked_count?: number;
+  open_tasks?: number;
+  open_blockers?: number;
+};
+
+export type AppUser = { email: string; name: string; role: Exclude<Role, "">; active: boolean };
+
+export type Member = { id: number; user_id: number | null; name: string; email: string; role: string; role_id: number | null };
+
 export type Blocker = {
   id: number;
   reporter_email: string;
@@ -58,6 +91,7 @@ export type Blocker = {
   description: string;
   task_id: number | null;
   task_label: string | null;
+  project_id: number | null;
   severity: Severity;
   needs: string | null;
   status: string;
@@ -87,17 +121,30 @@ export type Sprint = {
   tasks_pct: number | null;
 };
 
-export type BoardTask = { id: number; ref: number; subject: string; status: string; assignee: string; blocked_note?: string };
+export type BoardTask = {
+  id: number;
+  ref: number;
+  subject: string;
+  status: string;
+  assignee: string;
+  blocked_note?: string;
+  is_blocked?: boolean;
+  project_id?: number;
+  project_name?: string;
+};
 
 export type Activity = { id: number; at: string; actor: string; kind: string; message: string; link: string | null };
 
 export type Dashboard = {
+  view: "portfolio" | "mine";
+  projects: Project[];
   sprint: Sprint | null;
   blocked_tasks: BoardTask[];
   board_error: string;
   pending_reviews: number;
   open_blockers: Blocker[];
   meetings: MeetingSummary[];
+  my_tasks: BoardTask[];
   activity: Activity[];
   mailbox_connected: boolean;
 };
@@ -113,19 +160,21 @@ export type Settings = {
   auto_poll: boolean;
   environment?: {
     taiga_url: string;
-    taiga_project_id: number;
     taiga_user: string;
     mailbox_connected: boolean;
     model: string;
     poll_minutes: number;
     admins: string[];
+    projects: number;
   };
 };
 
 export type BoardOptions = {
   tasks: BoardTask[];
-  statuses: string[];
-  team: { name: string; role: string; email: string }[];
+  statuses: Record<string, string[]>;
+  members: { project_id: number; name: string; email: string }[];
+  projects: { id: number; name: string; active: boolean }[];
+  error?: string;
 };
 
 export class ApiError extends Error {

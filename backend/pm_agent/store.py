@@ -95,21 +95,22 @@ def list_meetings(limit: int = 50) -> list[dict]:
 # ── blockers ──
 
 
-def create_blocker(*, reporter_email: str, title: str, description: str, severity: str, task_id: int | None, task_label: str, needs: str) -> int:
+def create_blocker(*, reporter_email: str, title: str, description: str, severity: str, task_id: int | None, task_label: str, needs: str, project_id: int | None = None) -> int:
     stamp = now_iso()
     with connect() as conn:
         cursor = conn.execute(
-            "INSERT INTO blockers (reporter_email, reporter_name, title, description, task_id, task_label, severity, needs, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'analyzing', ?, ?)",
+            "INSERT INTO blockers (reporter_email, reporter_name, title, description, task_id, task_label, severity, needs, project_id, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'analyzing', ?, ?)",
             (
                 settings.normalize_email(reporter_email),
-                settings.display_name(reporter_email),
+                person_name(reporter_email),
                 title,
                 description,
                 task_id,
                 task_label,
                 severity,
                 needs,
+                project_id,
                 stamp,
                 stamp,
             ),
@@ -131,13 +132,42 @@ def get_blocker(blocker_id: int) -> dict | None:
         return to_dict(conn.execute("SELECT * FROM blockers WHERE id = ?", (blocker_id,)).fetchone())
 
 
-def list_blockers(*, open_only: bool = False, limit: int = 100) -> list[dict]:
-    query = "SELECT * FROM blockers"
+def list_blockers(
+    *,
+    open_only: bool = False,
+    limit: int = 100,
+    project_ids: list[int] | None = None,
+    reporter: str | None = None,
+) -> list[dict]:
+    """project_ids None means every project. A list (possibly empty) restricts to those projects or the reporter's own rows."""
+    clauses: list[str] = []
+    params: list = []
     if open_only:
-        query += " WHERE status != 'resolved'"
-    query += " ORDER BY id DESC LIMIT ?"
+        clauses.append("status != 'resolved'")
+    if project_ids is not None or reporter:
+        access: list[str] = []
+        if project_ids:
+            access.append(f"project_id IN ({','.join('?' for _ in project_ids)})")
+            params.extend(project_ids)
+        if reporter:
+            access.append("reporter_email = ?")
+            params.append(settings.normalize_email(reporter))
+        if not access:
+            return []
+        clauses.append("(" + " OR ".join(access) + ")")
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(limit)
     with connect() as conn:
-        return rows(conn.execute(query, (limit,)))
+        return rows(conn.execute(f"SELECT * FROM blockers{where} ORDER BY id DESC LIMIT ?", params))
+
+
+def count_open_blockers(project_id: int) -> int:
+    with connect() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM blockers WHERE project_id = ? AND status != 'resolved'", (project_id,)
+            ).fetchone()[0]
+        )
 
 
 # ── proposals and actions ──
@@ -213,6 +243,8 @@ def _with_source(proposal: dict) -> dict:
             "reporter": blocker.get("reporter_name"),
             "severity": blocker.get("severity"),
         }
+    else:
+        proposal["source"] = {"type": "chat", "id": proposal.get("id"), "title": "Chat"}
     return proposal
 
 
@@ -236,6 +268,149 @@ def update_proposal(proposal_id: int, **fields) -> None:
         conn.execute(f"UPDATE proposals SET {columns} WHERE id = ?", (*fields.values(), proposal_id))
 
 
+def add_action(proposal_id: int, action: dict) -> int:
+    with connect() as conn:
+        position = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) FROM actions WHERE proposal_id = ?", (proposal_id,)
+        ).fetchone()[0]
+        cursor = conn.execute(
+            "INSERT INTO actions (proposal_id, position, type, payload_json, rationale) VALUES (?, ?, ?, ?, ?)",
+            (proposal_id, position + 1, action["type"], json.dumps(action["payload"]), action.get("rationale", "")),
+        )
+        return int(cursor.lastrowid)
+
+
 def pending_count() -> int:
     with connect() as conn:
         return int(conn.execute("SELECT COUNT(*) FROM proposals WHERE status = 'pending'").fetchone()[0])
+
+
+# ── projects and users ──
+
+
+def _flag(row: dict | None) -> dict | None:
+    if row is None:
+        return None
+    if "active" in row:
+        row["active"] = bool(row["active"])
+    if "aliases" in row and row["aliases"] is None:
+        row["aliases"] = []
+    return row
+
+
+def seed() -> None:
+    """First run: the roster and the configured admins. Projects come from the Taiga API."""
+    if list_users():
+        return
+    for member in settings.TEAM:
+        role = "admin" if member["email"] in settings.ADMINS else "developer"
+        upsert_user(member["email"], member["name"], role)
+    for email in settings.ADMINS:
+        if get_user(email) is None:
+            upsert_user(email, settings.display_name(email), "admin")
+
+
+def list_projects(*, active_only: bool = False) -> list[dict]:
+    query = "SELECT * FROM projects"
+    if active_only:
+        query += " WHERE active = 1"
+    query += " ORDER BY name"
+    with connect() as conn:
+        return [_flag(row) for row in rows(conn.execute(query))]
+
+
+def get_project(project_id: int) -> dict | None:
+    with connect() as conn:
+        return _flag(to_dict(conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()))
+
+
+def upsert_project(project_id: int, *, name: str, slug: str = "", aliases: list[str] | None = None, active: bool = True) -> dict:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, name, slug, aliases_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET name = excluded.name, slug = excluded.slug, active = excluded.active",
+            (project_id, name, slug, json.dumps(aliases or []), 1 if active else 0, now_iso()),
+        )
+    return get_project(project_id)
+
+
+def update_project(project_id: int, **fields) -> dict | None:
+    if "aliases" in fields:
+        fields["aliases_json"] = json.dumps(fields.pop("aliases") or [])
+    if "active" in fields:
+        fields["active"] = 1 if fields["active"] else 0
+    if fields:
+        columns = ", ".join(f"{key} = ?" for key in fields)
+        with connect() as conn:
+            conn.execute(f"UPDATE projects SET {columns} WHERE id = ?", (*fields.values(), project_id))
+    return get_project(project_id)
+
+
+def list_users() -> list[dict]:
+    with connect() as conn:
+        return [_flag(row) for row in rows(conn.execute("SELECT * FROM users ORDER BY name"))]
+
+
+def get_user(email: str) -> dict | None:
+    with connect() as conn:
+        return _flag(
+            to_dict(conn.execute("SELECT * FROM users WHERE email = ?", (settings.normalize_email(email),)).fetchone())
+        )
+
+
+def upsert_user(email: str, name: str, role: str, *, active: bool = True) -> dict:
+    address = settings.normalize_email(email)
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO users (email, name, role, active, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(email) DO UPDATE SET name = excluded.name, role = excluded.role, active = excluded.active",
+            (address, name.strip() or address.split("@", 1)[0], role, 1 if active else 0, now_iso()),
+        )
+    return get_user(address)
+
+
+def add_message(email: str, speaker: str, body: str, *, kind: str = "chat", proposal_id: int | None = None) -> dict:
+    address = settings.normalize_email(email)
+    with connect() as conn:
+        cursor = conn.execute(
+            "INSERT INTO messages (email, speaker, body, kind, proposal_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (address, speaker, body, kind, proposal_id, now_iso()),
+        )
+        message_id = int(cursor.lastrowid)
+    return get_message(message_id)
+
+
+def get_message(message_id: int) -> dict | None:
+    with connect() as conn:
+        return to_dict(conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone())
+
+
+def list_messages(email: str, limit: int = 80) -> list[dict]:
+    with connect() as conn:
+        return rows(
+            conn.execute(
+                "SELECT * FROM messages WHERE email = ? ORDER BY id DESC LIMIT ?",
+                (settings.normalize_email(email), limit),
+            )
+        )[::-1]
+
+
+def latest_message(email: str, *, speaker: str | None = None, kind: str | None = None) -> dict | None:
+    query = "SELECT * FROM messages WHERE email = ?"
+    params: list = [settings.normalize_email(email)]
+    if speaker:
+        query += " AND speaker = ?"
+        params.append(speaker)
+    if kind:
+        query += " AND kind = ?"
+        params.append(kind)
+    query += " ORDER BY id DESC LIMIT 1"
+    with connect() as conn:
+        return to_dict(conn.execute(query, params).fetchone())
+
+
+def person_name(email: str) -> str:
+    user = get_user(email)
+    if user and user.get("name"):
+        return user["name"]
+    return settings.display_name(email)

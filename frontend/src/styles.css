@@ -114,6 +114,10 @@ button { font: inherit; color: inherit; }
 /* ── stats ── */
 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; }
+.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.project-card { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--surface-2); }
+.project-card:hover { border-color: var(--accent); }
+.action-needs { border-color: #f6d9a8; background: #fffaf2; }
 .stat { display: flex; gap: 14px; align-items: flex-start; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); transition: border-color 0.15s, transform 0.15s; }
 a.stat:hover { border-color: var(--border-strong); transform: translateY(-1px); }
 .stat-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); flex-shrink: 0; }
@@ -287,6 +291,17 @@ input:disabled, select:disabled, textarea:disabled { background: var(--surface-2
 .action-result { display: flex; align-items: center; gap: 8px; margin: 12px 0 0 44px; color: var(--ok); font-weight: 500; font-size: 13px; flex-wrap: wrap; }
 .action-result.muted { color: var(--muted); }
 .proposal-footer { display: flex; justify-content: flex-end; gap: 8px; position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 12px 0; margin: 14px 0 -6px; }
+
+/* ── chat ── */
+
+.chat { display: flex; flex-direction: column; height: calc(100vh - 56px); min-height: 480px; }
+.chat-log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
+.bubble { max-width: min(640px, 88%); padding: 12px 14px; border-radius: 14px; white-space: pre-wrap; }
+.bubble p { margin: 0; }
+.bubble-agent { background: var(--surface); border: 1px solid var(--border); align-self: flex-start; }
+.bubble-user { background: var(--accent); color: #fff; align-self: flex-end; }
+.chat-bar { display: flex; gap: 8px; align-items: center; padding-top: 12px; border-top: 1px solid var(--border); }
+.chat-bar input { flex: 1; }
 
 /* ── login ── */
 

@@ -34,11 +34,39 @@ def scheduled_inbox_check(pipeline: Pipeline) -> None:
         sys.stderr.write(f"Inbox check failed: {exc}\n")
 
 
+def _checkin(pipeline: Pipeline, moment: str) -> None:
+    from pm_agent import chat
+
+    try:
+        sent = chat.run_checkins(pipeline, moment)
+        if sent:
+            print(f"{moment} check-in sent to {sent} people.", flush=True)
+    except Exception as exc:
+        sys.stderr.write(f"{moment} check-in failed: {exc}\n")
+
+
 def _start_scheduler(pipeline: Pipeline):
     from apscheduler.schedulers.background import BackgroundScheduler
+    from apscheduler.triggers.cron import CronTrigger
     from apscheduler.triggers.interval import IntervalTrigger
 
     scheduler = BackgroundScheduler(timezone=settings.TIMEZONE)
+    scheduler.add_job(
+        _checkin,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=15, timezone=settings.TIMEZONE),
+        args=[pipeline, "morning"],
+        id="morning",
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _checkin,
+        CronTrigger(day_of_week="mon-fri", hour=18, minute=0, timezone=settings.TIMEZONE),
+        args=[pipeline, "evening"],
+        id="evening",
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.add_job(
         scheduled_inbox_check,
         IntervalTrigger(minutes=max(settings.INBOX_POLL_MINUTES, 1)),
@@ -56,6 +84,10 @@ def create_app(services: Services | None = None, *, schedule: bool = False, inli
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db.init()
+        try:
+            app.state.pipeline.sync_projects()
+        except Exception as exc:
+            sys.stderr.write(f"Could not load projects from Taiga: {exc}\n")
         scheduler = _start_scheduler(app.state.pipeline) if schedule else None
         yield
         if scheduler:

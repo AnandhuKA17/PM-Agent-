@@ -8,14 +8,15 @@ from pm_agent import settings
 from pm_agent.board import task_line
 
 TAIGA_RULES = """Taiga action rules:
+- Every Taiga action needs project_id, copied from the PROJECT id it belongs to. One standup can cover several projects; split the actions accordingly.
 - comment_task: progress, decisions, or context on an existing task. Needs task_id and comment.
-- update_task: change status (use an allowed status exactly), reassign (assignee_email from the roster), \
+- update_task: change status (use an allowed status exactly), reassign (assignee_email of a member of that same project), \
 or mark blocked (is_blocked=true with blocked_note) or unblocked (is_blocked=false). Needs task_id.
-- create_task: work that was mentioned but has no matching task. Set assignee_email when the owner is clear. \
-Set user_story_id only with an id from the story list.
-- create_user_story: only for a clearly new feature or requirement.
-- Use only task ids and story ids from the board below. Never invent ids. Never use a #ref as an id.
-- Never create a task that duplicates an existing one. Comment on the existing task instead.
+- create_task: work that was mentioned but has no matching task. Set assignee_email when the owner is clear and is a member of that project. \
+Set user_story_id only with an id from that project's story list.
+- create_user_story: only for a clearly new feature or requirement, on the project it belongs to.
+- Use only task ids, story ids, and project ids from the boards below. Never invent ids. Never use a #ref as an id.
+- Never create a task that duplicates an existing one in the same project. Comment on the existing task instead.
 - If nothing needs to change, return no actions.
 - Every action needs a rationale grounded in what was said."""
 
@@ -28,6 +29,7 @@ You read the notes of today's standup (a Read.ai recap or transcript) together w
 3. Draft the daily status email to the account manager, {am_name}.
    - Plain text, professional, under 350 words, addressed "Dear {am_first},".
    - Cover overall sprint progress, what the team completed and is doing today, blockers and risks, and anything that needs their attention.
+   - When the standup touched more than one project, group the email by project.
    - Use the sprint facts exactly as given. Never invent numbers. If sprint facts are missing, say sprint data is unavailable.
    - Do not list the Taiga changes. The app appends the changes that were actually applied when it sends the email.
    - Sign off as "Regards,\\nPM Agent"."""
@@ -35,6 +37,8 @@ You read the notes of today's standup (a Read.ai recap or transcript) together w
 BLOCKER_SYSTEM = """You are Agent PM, the project management assistant for {project} at Ospyn Technologies.
 A team member reported a blocker outside the standup. Decide what should happen. A human reviews every action before it is applied.
 
+- Set project_id to the project this blocker belongs to. Prefer a project the reporter is a member of. Leave project_id empty when you cannot tell.
+- Set task_id when an open task in that project is clearly the one they are blocked on.
 - If the blocker is about an existing task, comment on it with the details and mark it blocked with a short blocked_note.
 - If no existing task covers the problem, create a problem task titled "[Blocker] <short title>" assigned to the person who can resolve it when that is clear, otherwise leave it unassigned.
 - Escalate by email when the blocker needs a decision, access, or help from outside the team, or when severity is high or critical. \
@@ -43,24 +47,43 @@ Choose recipients only from the escalation contacts. The email is plain text, un
 {rules}"""
 
 
-def _board_text(board: dict) -> str:
+def _boards(board: dict) -> list[dict]:
+    projects = board.get("projects")
+    if isinstance(projects, list):
+        return projects
+    if "open_tasks" in board:
+        return [board]
+    return []
+
+
+def _one_board(board: dict) -> str:
     sprint = board.get("sprint")
     sprint_facts = json.dumps(sprint, indent=2) if sprint else "Sprint data is unavailable."
-    tasks = "\n".join(task_line(task) for task in board.get("open_tasks") or []) or "(no open tasks)"
+    tasks = "\n".join(task_line(task) for task in (board.get("open_tasks") or [])[:60]) or "(no open tasks)"
     stories = (
-        "\n".join(f"id={s['id']} #{s['ref']} [{s['status']}] {s['subject']}" for s in board.get("stories") or [])
+        "\n".join(f"id={s['id']} #{s['ref']} [{s['status']}] {s['subject']}" for s in (board.get("stories") or [])[:40])
         or "(no open stories)"
     )
-    roster = "\n".join(f"- {m['name']} ({m['role']}) <{m['email']}>" for m in settings.TEAM)
+    members = "\n".join(
+        f"- {m.get('name') or 'Unknown'} <{m.get('email') or 'no email'}>"
+        for m in board.get("members") or []
+    ) or "(no members)"
+    aliases = ", ".join(board.get("aliases") or []) or "none"
     statuses = ", ".join(board.get("statuses") or []) or "(unknown)"
     return (
-        f"Today: {board.get('today')}\n\n"
-        f"Team roster:\n{roster}\n\n"
-        f"Allowed task statuses: {statuses}\n\n"
-        f"Sprint facts:\n{sprint_facts}\n\n"
-        f"Open tasks:\n{tasks}\n\n"
+        f"PROJECT id={board.get('project_id')} name={board.get('name') or 'Project'} aliases={aliases}\n"
+        f"Members:\n{members}\n"
+        f"Allowed task statuses: {statuses}\n"
+        f"Sprint facts:\n{sprint_facts}\n"
+        f"Open tasks:\n{tasks}\n"
         f"Open user stories:\n{stories}"
     )
+
+
+def _board_text(board: dict) -> str:
+    boards = _boards(board)
+    body = "\n\n".join(_one_board(item) for item in boards) or "No projects are available."
+    return f"Today: {board.get('today') or (boards[0].get('today') if boards else '')}\n\n{body}"
 
 
 def meeting_messages(meeting: dict, board: dict, config: dict) -> list[tuple[str, str]]:

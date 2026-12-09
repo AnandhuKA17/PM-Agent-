@@ -75,6 +75,7 @@ function ReportForm({ autoFocus }: { autoFocus: boolean }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [severity, setSeverity] = useState<Severity>("medium");
+  const [projectId, setProjectId] = useState("");
   const [taskId, setTaskId] = useState("");
   const [needs, setNeeds] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,7 +85,7 @@ function ReportForm({ autoFocus }: { autoFocus: boolean }) {
     setBusy(true);
     try {
       const { id } = await api<{ id: number }>("/api/blockers", {
-        json: { title, description, severity, task_id: taskId ? Number(taskId) : null, needs },
+        json: { title, description, severity, project_id: projectId ? Number(projectId) : null, task_id: taskId ? Number(taskId) : null, needs },
       });
       toast("ok", "Blocker reported. The project manager has been notified.");
       navigate(`/blockers/${id}`);
@@ -113,11 +114,19 @@ function ReportForm({ autoFocus }: { autoFocus: boolean }) {
           </div>
           <span className="field-hint">{SEVERITIES.find((s) => s.value === severity)?.hint}</span>
         </Field>
-        <Field label="Related Taiga task" hint={options.error ? "Taiga is unavailable right now, so the task list is empty." : "Optional. The task gets marked as blocked once the PM approves it."}>
-          <select value={taskId} onChange={(e) => setTaskId(e.target.value)} disabled={!options.data}>
-            <option value="">{options.loading ? "Loading tasks…" : "No specific task"}</option>
-            {options.data?.tasks.map((t) => (
-              <option key={t.id} value={t.id}>#{t.ref} {t.subject}{t.assignee ? ` (${t.assignee})` : ""}</option>
+        <Field label="Project" hint="Optional. Leave it blank if you are not sure and the agent will try to work it out.">
+          <select value={projectId} onChange={(e) => { setProjectId(e.target.value); setTaskId(""); }} disabled={!options.data}>
+            <option value="">{options.loading ? "Loading projects…" : "Not sure"}</option>
+            {options.data?.projects.map((project) => (
+              <option key={project.id} value={project.id}>{project.name}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Related Taiga task" hint={options.data?.error ? "Taiga is unavailable right now, so the task list is empty." : "Optional. Shown after you pick a project. The task is marked blocked only after review."}>
+          <select value={taskId} onChange={(e) => setTaskId(e.target.value)} disabled={!projectId}>
+            <option value="">{projectId ? "No specific task" : "Pick a project first"}</option>
+            {options.data?.tasks.filter((task) => String(task.project_id) === projectId).map((task) => (
+              <option key={task.id} value={task.id}>#{task.ref} {task.subject}{task.assignee ? ` (${task.assignee})` : ""}</option>
             ))}
           </select>
         </Field>

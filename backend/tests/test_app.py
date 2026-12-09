@@ -81,6 +81,11 @@ class PlanTests(Base):
         self.assertIsNone(actions[2]["payload"]["user_story_id"])
         self.assertTrue(any("999" in note for note in notes))
         self.assertTrue(any("duplicate" in note for note in notes))
+        by_ref, _ignored = plan.clean_taiga_actions(
+            [{"type": "comment_task", "task_id": 12, "comment": "Using the ref by mistake", "rationale": "mentioned"}],
+            board,
+        )
+        self.assertEqual(by_ref[0]["payload"]["task_id"], 102)
 
     def test_sprint_facts(self):
         board = snapshot(self.taiga, 18, date(2026, 12, 9))
@@ -189,6 +194,79 @@ class BlockerFlowTests(Base):
         self.assertEqual(proposal["actions"][0]["payload"]["tags"], ["blocker"])
 
 
+class MultiProjectTests(Base):
+    def test_projects_are_taken_from_the_taiga_account(self):
+        store.upsert_project(99, name="Not on Taiga", slug="nope")
+        found = Pipeline(self.services, inline=True).sync_projects(force=True)
+        self.assertEqual([item["id"] for item in found], [18])
+        self.assertEqual(store.get_project(18)["name"], "Project Management Tool")
+        self.assertFalse(store.get_project(99)["active"])
+
+    def test_standup_actions_keep_their_project(self):
+        self.taiga.catalog.append({"id": 19, "name": "Payments", "slug": "pay"})
+        store.upsert_project(19, name="Payments", slug="pay")
+        self.taiga._by_project[19] = [
+            {"id": 201, "ref": 3, "subject": "Refund flow", "status_extra_info": {"name": "New"}, "is_blocked": False}
+        ]
+        self.llm.result = {
+            "overview": "Login on the main project, refunds on Payments.",
+            "people": [],
+            "risks": [],
+            "actions": [
+                {"type": "update_task", "project_id": 18, "task_id": 101, "status": "Ready for test", "rationale": "Login is done"},
+                {"type": "create_task", "project_id": 19, "subject": "Refund emails", "assignee_email": "adithyan.mp@ospyn.com", "rationale": "New payments work"},
+                {"type": "create_task", "subject": "Mystery work", "rationale": "No project was named"},
+            ],
+            "email_subject": "Status",
+            "email_body": "Dear John,\n\nTwo projects today.\n\nRegards,\nPM Agent",
+        }
+        pipeline = Pipeline(self.services, inline=True)
+        meeting_id = pipeline.add_meeting(title="Daily Standup", meeting_date="2026-12-09", content="z" * 60, actor="anandhu.ka@ospyn.com")
+        actions = store.proposal_for(meeting_id=meeting_id)["actions"]
+        by_subject = {a["payload"].get("subject") or a["payload"].get("task_id"): a["payload"].get("project_id") for a in actions if a["type"] != "send_email"}
+        self.assertEqual(by_subject[101], 18)
+        self.assertEqual(by_subject["Refund emails"], 19)
+        self.assertIsNone(by_subject["Mystery work"])
+        self.assertTrue(next(a for a in actions if a["payload"].get("subject") == "Mystery work")["payload"]["needs_project"])
+
+    def test_unresolved_blocker_is_not_applied_until_a_project_is_chosen(self):
+        self.taiga.catalog.append({"id": 19, "name": "Payments", "slug": "pay"})
+        store.upsert_project(19, name="Payments", slug="pay")
+        self.llm.error = RuntimeError("model down")
+        pipeline = Pipeline(self.services, inline=True)
+        blocker_id = pipeline.report_blocker(
+            reporter="abhinand.k@ospyn.com", title="Build machine dead", description="CI cannot reach the build agent.",
+            severity="low", task_id=None, needs="",
+        )
+        proposal = store.proposal_for(blocker_id=blocker_id)
+        self.assertTrue(proposal["actions"][0]["payload"]["needs_project"])
+        applied = pipeline.apply(proposal["id"], "anandhu.ka@ospyn.com")
+        self.assertEqual(applied["actions"][0]["error"], "Choose a project.")
+        self.assertEqual(applied["status"], "partial")
+        self.assertEqual(self.taiga.calls, [])
+
+        pipeline.edit_action(proposal["actions"][0]["id"], decision=None, changes={"project_id": 19})
+        retried = pipeline.apply(proposal["id"], "anandhu.ka@ospyn.com")
+        self.assertEqual(retried["status"], "applied")
+        self.assertEqual(self.taiga.calls[0][0], "create_task")
+
+    def test_linked_task_picks_the_project(self):
+        self.taiga.catalog.append({"id": 19, "name": "Payments", "slug": "pay"})
+        store.upsert_project(19, name="Payments", slug="pay")
+        self.taiga._by_project[19] = [
+            {"id": 201, "ref": 3, "subject": "Refund flow", "status_extra_info": {"name": "New"}, "is_blocked": False}
+        ]
+        self.llm.error = RuntimeError("model down")
+        pipeline = Pipeline(self.services, inline=True)
+        blocker_id = pipeline.report_blocker(
+            reporter="adithya.ak@ospyn.com", title="No sandbox keys", description="Cannot test payments.",
+            severity="low", task_id=102, needs="",
+        )
+        payload = store.proposal_for(blocker_id=blocker_id)["actions"][0]["payload"]
+        self.assertEqual(payload["project_id"], 18)
+        self.assertFalse(payload["needs_project"])
+
+
 class ApiTests(Base):
     def setUp(self):
         super().setUp()
@@ -243,6 +321,73 @@ class ApiTests(Base):
         self.assertEqual(saved["escalation_contacts"][-1]["email"], "cto@ospyn.com")
         bad = self.client.put("/api/settings", json={**current, "am_email": "nope"})
         self.assertEqual(bad.status_code, 422)
+
+    def test_developer_only_sees_member_projects_and_can_create_a_task(self):
+        store.upsert_project(19, name="Payments", slug="pay")
+        self.login("abhinand.k@ospyn.com")
+        self.assertEqual(self.client.get("/api/me").json()["user"]["role"], "developer")
+        self.assertEqual([item["id"] for item in self.client.get("/api/projects").json()], [18])
+        self.login("anandhu.ka@ospyn.com")
+        self.taiga.catalog.append({"id": 19, "name": "Payments", "slug": "pay"})
+        self.client.post("/api/projects/sync")
+        listed = [item["id"] for item in self.client.get("/api/projects").json()]
+        self.assertIn(18, listed)
+        self.assertIn(19, listed)
+        self.login("abhinand.k@ospyn.com")
+        self.assertEqual(self.client.get("/api/projects/19").status_code, 404)
+        self.assertEqual(self.client.post("/api/projects/19/tasks", json={"subject": "Nope here"}).status_code, 404)
+        denied = self.client.post("/api/projects/18/tasks", json={"subject": "Cover the login edge cases", "assignee_email": "abhinand.k@ospyn.com"})
+        self.assertEqual(denied.status_code, 403)
+
+    def test_manager_can_create_a_project_and_invite_a_member(self):
+        self.login("anandhu.ka@ospyn.com")
+        created = self.client.post("/api/projects", json={"name": "Mobile app", "description": "New client"}).json()
+        self.assertEqual(created["id"], 77)
+        invited = self.client.post("/api/projects/77/members", json={"email": "new.dev@ospyn.com", "role_id": 1})
+        self.assertEqual(invited.status_code, 200)
+        self.assertEqual(store.get_user("new.dev@ospyn.com")["role"], "developer")
+        self.assertEqual(self.taiga.calls[0][0], "create_project")
+        self.assertEqual(self.taiga.calls[1][0], "add_member")
+
+    def test_account_manager_is_read_only_across_projects(self):
+        store.upsert_user("john.b@ospyn.com", "John B", "am")
+        self.login("john.b@ospyn.com")
+        self.assertEqual(self.client.get("/api/me").json()["user"]["role"], "am")
+        self.assertGreaterEqual(len(self.client.get("/api/projects").json()), 1)
+        self.assertEqual(self.client.get("/api/meetings").status_code, 403)
+        blocked = self.client.post("/api/blockers", json={"title": "Cannot report", "description": "Account managers only watch.", "severity": "low"})
+        self.assertEqual(blocked.status_code, 403)
+
+    def test_chat_applies_taiga_only_after_yes(self):
+        self.llm.result = {
+            "reply": "I can mark the payment task blocked.",
+            "actions": [{
+                "type": "update_task",
+                "task_id": 102,
+                "project_id": 18,
+                "is_blocked": True,
+                "blocked_note": "No sandbox keys",
+                "rationale": "Adithya is blocked",
+            }],
+        }
+        self.login("anandhu.ka@ospyn.com")
+        asked = self.client.post("/api/chat", json={"text": "Adithya is blocked on the payment API"}).json()
+        self.assertIn("Say yes", asked["reply"])
+        self.assertFalse(any(call[0] == "update_task" for call in self.taiga.calls))
+        done = self.client.post("/api/chat", json={"text": "yes"}).json()
+        self.assertIn("Done", done["reply"])
+        self.assertTrue(any(call[0] == "update_task" for call in self.taiga.calls))
+
+    def test_developer_morning_message_lists_their_task(self):
+        self.login("abhinand.k@ospyn.com")
+        opening = self.client.get("/api/chat").json()["messages"][-1]["body"]
+        self.assertIn("Login page", opening)
+        self.assertNotIn("Payment API", opening)
+
+    def test_unknown_colleague_has_no_role(self):
+        self.login("stranger@ospyn.com")
+        self.assertEqual(self.client.get("/api/me").json()["user"]["role"], "")
+        self.assertEqual(self.client.get("/api/dashboard").json()["projects"], [])
 
 
 if __name__ == "__main__":

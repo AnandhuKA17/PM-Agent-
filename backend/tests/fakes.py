@@ -6,6 +6,8 @@ from __future__ import annotations
 class FakeTaiga:
     def __init__(self):
         self.calls: list[tuple] = []
+        self._by_project: dict[int, list] = {}
+        self.catalog = [{"id": 18, "name": "Project Management Tool", "slug": "pmt"}]
         self._tasks = [
             {
                 "id": 101, "ref": 11, "subject": "Login page", "milestone": 7, "user_story": 501,
@@ -24,10 +26,24 @@ class FakeTaiga:
         ]
         self._next = 900
 
+    def project(self, project_id):
+        return {"id": project_id, "name": f"Project {project_id}", "slug": f"p{project_id}"}
+
+    def list_projects(self):
+        return list(self.catalog)
+
+    def create_project(self, name, description=""):
+        self.calls.append(("create_project", name))
+        created = {"id": 77, "name": name, "slug": "new"}
+        self.catalog.append(created)
+        return created
+
     def milestones(self, project_id):
         return [{"id": 7, "name": "Sprint 3", "estimated_start": "2026-12-01", "estimated_finish": "2026-12-14", "closed": False}]
 
     def tasks(self, project_id):
+        if project_id in self._by_project:
+            return self._by_project[project_id]
         return self._tasks
 
     def user_stories(self, project_id):
@@ -36,11 +52,30 @@ class FakeTaiga:
     def task_statuses(self, project_id):
         return [{"id": 1, "name": "New"}, {"id": 2, "name": "In progress"}, {"id": 3, "name": "Ready for test"}, {"id": 4, "name": "Done"}]
 
+    def roles(self, project_id):
+        return [{"id": 1, "name": "Developer"}, {"id": 2, "name": "Product Owner"}]
+
     def memberships(self, project_id):
+        if project_id == 19:
+            return [{"id": 9, "user": 3, "full_name": "Adithyan M P", "email": "adithyan.mp@ospyn.com", "role": 1, "role_name": "Developer"}]
         return [
-            {"user": 1, "full_name": "Abhinand K", "email": "abhinand.k@ospyn.com"},
-            {"user": 2, "full_name": "Adithya A K", "email": ""},
+            {"id": 1, "user": 1, "full_name": "Abhinand K", "email": "abhinand.k@ospyn.com", "role": 1, "role_name": "Developer"},
+            {"id": 2, "user": 2, "full_name": "Adithya A K", "email": "", "role": 1, "role_name": "Developer"},
+            {"id": 3, "user": 4, "full_name": "Anandhu K A", "email": "anandhu.ka@ospyn.com", "role": 2, "role_name": "Product Owner"},
+            {"id": 4, "user": 5, "full_name": "John B", "email": "john.b@ospyn.com", "role": 2, "role_name": "Product Owner"},
         ]
+
+    def add_member(self, project_id, email, role_id):
+        self.calls.append(("add_member", project_id, email, role_id))
+        return {"id": 501, "email": email, "role": role_id, "full_name": email.split("@")[0], "role_name": "Developer"}
+
+    def update_member_role(self, membership_id, role_id):
+        self.calls.append(("update_member_role", membership_id, role_id))
+        return {"id": membership_id, "role": role_id, "role_name": "Developer"}
+
+    def remove_member(self, membership_id):
+        self.calls.append(("remove_member", membership_id))
+        return {}
 
     def create_task(self, project_id, subject, description="", **fields):
         self._next += 1

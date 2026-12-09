@@ -1,21 +1,51 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
-import { AlertOctagon, CalendarCheck, ClipboardCheck, LayoutDashboard, LogOut, Settings as SettingsIcon } from "lucide-react";
-import { api, type User } from "./api";
+import { FolderKanban, LayoutDashboard, LogOut, MessageSquare, Settings as SettingsIcon, Users } from "lucide-react";
+import { api, canReview, type User } from "./api";
 import { ToastContext, UserContext, useToastState } from "./hooks";
 import { initials } from "./format";
 import { Loading } from "./components/ui";
+import Chat from "./pages/Chat";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
-import Meetings from "./pages/Meetings";
-import MeetingDetail from "./pages/MeetingDetail";
-import Review from "./pages/Review";
-import ProposalDetail from "./pages/ProposalDetail";
-import Blockers from "./pages/Blockers";
-import BlockerDetail from "./pages/BlockerDetail";
 import Settings from "./pages/Settings";
+import Projects from "./pages/Projects";
+import ProjectDetail from "./pages/ProjectDetail";
+import People from "./pages/People";
 
 type Me = { signed_in: boolean; user: User | null; project: string };
+
+const ROLE_LABEL: Record<string, string> = {
+  admin: "PM admin",
+  pm: "Project manager",
+  am: "Account manager",
+  developer: "Developer",
+};
+
+function NoAccess({ project, name }: { project: string; name: string }) {
+  async function logout() {
+    await fetch("/auth/logout", { method: "POST", credentials: "include" });
+    window.location.href = "/";
+  }
+  return (
+    <div className="login">
+      <div className="login-panel">
+        <div className="brand brand-large">
+          <div className="brand-mark">PM</div>
+          <div>
+            <strong>PM Agent</strong>
+            <span>{project}</span>
+          </div>
+        </div>
+        <h1>No access yet</h1>
+        <p className="muted">
+          {name}, you are signed in, but you are not a member of a project this tool manages. Ask a project manager to add you in Taiga.
+        </p>
+        <button className="btn btn-secondary" onClick={logout}>Sign out</button>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -31,6 +61,7 @@ export default function App() {
   if (!me.signed_in || !me.user) return <Login project={me.project} />;
 
   const user = me.user;
+  if (!user.role) return <NoAccess project={me.project} name={user.name} />;
   return (
     <UserContext.Provider value={user}>
       <ToastContext.Provider value={push}>
@@ -38,18 +69,12 @@ export default function App() {
           <Sidebar user={user} project={me.project} />
           <main className="content">
             <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/blockers" element={<Blockers />} />
-              <Route path="/blockers/:id" element={<BlockerDetail />} />
-              {user.is_admin && (
-                <>
-                  <Route path="/meetings" element={<Meetings />} />
-                  <Route path="/meetings/:id" element={<MeetingDetail />} />
-                  <Route path="/review" element={<Review />} />
-                  <Route path="/review/:id" element={<ProposalDetail />} />
-                  <Route path="/settings" element={<Settings />} />
-                </>
-              )}
+              <Route path="/" element={<Chat />} />
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/projects" element={<Projects />} />
+              <Route path="/projects/:id" element={<ProjectDetail />} />
+              {canReview(user) && <Route path="/settings" element={<Settings />} />}
+              {user.role === "admin" && <Route path="/people" element={<People />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
@@ -65,13 +90,14 @@ export default function App() {
 }
 
 function Sidebar({ user, project }: { user: User; project: string }) {
+  const review = canReview(user);
   const links = [
-    { to: "/", label: "Dashboard", icon: LayoutDashboard, admin: false },
-    { to: "/meetings", label: "Standups", icon: CalendarCheck, admin: true },
-    { to: "/review", label: "Review queue", icon: ClipboardCheck, admin: true },
-    { to: "/blockers", label: "Blockers", icon: AlertOctagon, admin: false },
-    { to: "/settings", label: "Settings", icon: SettingsIcon, admin: true },
-  ].filter((link) => user.is_admin || !link.admin);
+    { to: "/", label: "Chat", icon: MessageSquare, show: true },
+    { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, show: true },
+    { to: "/projects", label: "Projects", icon: FolderKanban, show: true },
+    { to: "/people", label: "People", icon: Users, show: user.role === "admin" },
+    { to: "/settings", label: "Settings", icon: SettingsIcon, show: review },
+  ].filter((link) => link.show);
 
   async function logout() {
     await fetch("/auth/logout", { method: "POST", credentials: "include" });
@@ -99,7 +125,7 @@ function Sidebar({ user, project }: { user: User; project: string }) {
         <div className="avatar">{initials(user.name)}</div>
         <div className="sidebar-user-text">
           <strong>{user.name}</strong>
-          <span>{user.is_admin ? "Project manager" : "Team member"}</span>
+          <span>{ROLE_LABEL[user.role] || "Signed in"}</span>
         </div>
         <button className="icon-btn" title="Sign out" onClick={logout}>
           <LogOut size={16} />

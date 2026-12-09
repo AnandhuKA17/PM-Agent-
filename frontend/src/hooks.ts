@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api, type User } from "./api";
 
-export const UserContext = createContext<User>({ email: "", name: "", is_admin: false });
+export const UserContext = createContext<User>({ email: "", name: "", role: "", is_admin: false });
 
 export function useUser() {
   return useContext(UserContext);

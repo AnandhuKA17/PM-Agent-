@@ -7,6 +7,7 @@ from typing import Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from pm_agent import board as board_module
+from pm_agent import store
 from pm_agent.agent import plan
 from pm_agent.agent.models import BlockerAnalysis, MeetingAnalysis
 from pm_agent.agent.prompts import blocker_messages, meeting_messages
@@ -24,7 +25,20 @@ class FlowState(TypedDict, total=False):
 
 def build_flow(*, taiga, llm):
     def load_board(state: FlowState) -> FlowState:
-        return {"board": board_module.snapshot(taiga)}
+        ids = [project["id"] for project in store.list_projects(active_only=True)]
+        projects = []
+        errors = []
+        for project_id in ids:
+            try:
+                snap = board_module.snapshot(taiga, project_id)
+            except Exception as exc:
+                errors.append(f"Could not read project {project_id}: {str(exc)[:160]}")
+                continue
+            meta = store.get_project(project_id) or {}
+            snap["name"] = meta.get("name") or f"Project {project_id}"
+            snap["aliases"] = meta.get("aliases") or []
+            projects.append(snap)
+        return {"board": {"projects": projects, "errors": errors, "today": projects[0]["today"] if projects else ""}}
 
     def analyze(state: FlowState) -> FlowState:
         if state["kind"] == "meeting":
@@ -48,10 +62,12 @@ def build_flow(*, taiga, llm):
             email = plan.meeting_email(analysis, state["config"])
         else:
             actions = plan.ensure_linked_task(actions, state["item"], state["board"])
+            actions = plan.apply_project_choice(actions, state["item"], state["board"], analysis)
             email = plan.blocker_email(analysis, state["item"], state["config"])
         if email:
             actions.append(email)
-        return {"actions": actions, "notes": [*(state.get("notes") or []), *notes]}
+        board_errors = (state.get("board") or {}).get("errors") or []
+        return {"actions": actions, "notes": [*(state.get("notes") or []), *board_errors, *notes]}
 
     graph = StateGraph(FlowState)
     graph.add_node("load_board", load_board)
