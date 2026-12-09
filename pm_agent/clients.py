@@ -261,6 +261,22 @@ class TaigaClient:
     def create_task(self, project_id: int, subject: str, description: str = "", user_story_id: int | None = None) -> dict:
         payload = {"project": project_id, "subject": subject, "description": description}
         if user_story_id:
+            story = self._request("GET", f"/userstories/{user_story_id}")
+            if story.status_code == 404:
+                raise RuntimeError(
+                    f"Taiga user story id {user_story_id} does not exist. "
+                    "List stories with taiga_list_user_stories and use the story's id field "
+                    "(not ref), or create the story first, or omit user_story_id for a standalone task."
+                )
+            if not story.ok:
+                detail = (story.text or "").strip().replace("\n", " ")[:200]
+                raise RuntimeError(f"Taiga /userstories/{user_story_id} failed ({story.status_code}): {detail}")
+            body = story.json()
+            if body.get("project") not in (None, project_id) and int(body.get("project") or 0) != int(project_id):
+                raise RuntimeError(
+                    f"Taiga user story id {user_story_id} belongs to project {body.get('project')}, "
+                    f"not project {project_id}."
+                )
             payload["user_story"] = user_story_id
         created = self._post("/tasks", payload)
         return {"id": created.get("id"), "ref": created.get("ref"), "subject": created.get("subject")}

@@ -198,7 +198,10 @@ def taiga_create_user_story(config: RunnableConfig, subject: str, project_id: in
 def taiga_create_task(config: RunnableConfig, subject: str, project_id: int = TAIGA_PROJECT_ID, description: str = "", user_story_id: int = 0) -> str:
     """Add a task with this person's Taiga login. Write the subject and description from what they said.
 
-    Do not ask them to dictate the subject. Pass user_story_id when the task belongs to a story.
+    Do not ask them to dictate the subject.
+    Pass user_story_id only when attaching to an existing story: use that story's numeric id from
+    taiga_list_user_stories or taiga_create_user_story (the id field, never invent or guess, never use ref).
+    Omit user_story_id (0) for a standalone task, or create the story first then use the returned id.
     """
     created = _clients(config)["taiga"].create_task(project_id, subject, description, user_story_id or None)
     return _dump(created)
