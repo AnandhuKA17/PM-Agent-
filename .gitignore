@@ -5,8 +5,10 @@ pmtool/
 __pycache__/
 *.pyc
 secrets/
-memory/*.json
-memory/*.md
+data/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
 pm_agent_auth
 pm_agent_auth.pub
 *.pem

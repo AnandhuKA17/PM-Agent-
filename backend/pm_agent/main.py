@@ -1,0 +1,84 @@
+"""FastAPI application: API, Google sign-in, the built React app, and the inbox schedule."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+from pm_agent import api, auth, db, settings, store
+from pm_agent.services import Pipeline, Services
+
+NOT_BUILT = """<!doctype html><html><body style="font-family:system-ui;padding:3rem">
+<h2>PM Agent API is running</h2>
+<p>The web app has not been built yet. Run <code>npm install && npm run build</code> in <code>frontend/</code>,
+or run <code>npm run dev</code> there and open <a href="http://localhost:5173">http://localhost:5173</a>.</p>
+</body></html>"""
+
+
+def scheduled_inbox_check(pipeline: Pipeline) -> None:
+    moment = datetime.now(settings.TIMEZONE)
+    if moment.weekday() >= 5 or not 8 <= moment.hour < 21:
+        return
+    if not store.get_settings().get("auto_poll", True):
+        return
+    try:
+        result = pipeline.ingest_inbox(actor="scheduler")
+        if result.get("added"):
+            print(f"Inbox check: {len(result['added'])} new Read.ai recap(s).", flush=True)
+    except Exception as exc:
+        sys.stderr.write(f"Inbox check failed: {exc}\n")
+
+
+def _start_scheduler(pipeline: Pipeline):
+    from apscheduler.schedulers.background import BackgroundScheduler
+    from apscheduler.triggers.interval import IntervalTrigger
+
+    scheduler = BackgroundScheduler(timezone=settings.TIMEZONE)
+    scheduler.add_job(
+        scheduled_inbox_check,
+        IntervalTrigger(minutes=max(settings.INBOX_POLL_MINUTES, 1)),
+        args=[pipeline],
+        id="inbox",
+        next_run_time=datetime.now(settings.TIMEZONE),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.start()
+    return scheduler
+
+
+def create_app(services: Services | None = None, *, schedule: bool = False, inline_jobs: bool = False) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        db.init()
+        scheduler = _start_scheduler(app.state.pipeline) if schedule else None
+        yield
+        if scheduler:
+            scheduler.shutdown(wait=False)
+
+    app = FastAPI(title="PM Agent", lifespan=lifespan)
+    app.state.secret = settings.session_secret()
+    app.state.pipeline = Pipeline(services, inline=inline_jobs)
+    app.include_router(auth.router)
+    app.include_router(api.router)
+
+    assets = settings.FRONTEND_DIST / "assets"
+    if assets.exists():
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith(("api/", "auth/")):
+            return HTMLResponse("Not found", status_code=404)
+        target = settings.FRONTEND_DIST / path
+        if path and target.is_file() and settings.FRONTEND_DIST in target.resolve().parents:
+            return FileResponse(target)
+        index = settings.FRONTEND_DIST / "index.html"
+        return FileResponse(index) if index.exists() else HTMLResponse(NOT_BUILT)
+
+    return app
