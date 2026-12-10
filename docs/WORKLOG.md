@@ -119,7 +119,8 @@ Known flaws: two meetings filed under the wrong project, and 12 topics without i
 
 **Request:** create a branch called "second branch", make the code git-ready, push it, and document every step.
 
-- Branch name is `second-branch` (git branch names can't contain spaces), pushed to `AnandhuKA17/PM-Agent-` as a
-  separate history from the existing branches.
+- Branch name is `second-brain` (git branch names can't contain spaces; first pushed as `second-branch`, then
+  renamed), pushed to `AnandhuKA17/PM-Agent-` as a separate history from the existing branches.
+- Commits use the personal GitHub account and SSH key, set in this repo's local git config only.
 - Only code and docs are committed. `.gitignore` excludes `.env`, `.readai.json`, `raw/`, `wiki/` and wiki backups.
 - Added `README.md`, `.env.example` and this work log.
