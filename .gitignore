@@ -1,0 +1,15 @@
+# Secrets
+.env
+.readai.json
+secrets.tar.gz
+
+# Meeting data (sources and the compiled wiki contain client and personal information)
+raw/
+wiki/
+.wiki-backup*/
+.wiki-partial-rebuild/
+
+# Python / editor
+__pycache__/
+*.pyc
+.obsidian/workspace*.json
