@@ -5,8 +5,10 @@ pmtool/
 __pycache__/
 *.pyc
 secrets/
-memory/*.json
-memory/*.md
+data/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
 pm_agent_auth
 pm_agent_auth.pub
 *.pem
@@ -14,3 +16,5 @@ id_ed25519
 id_ed25519.pub
 Untitled
 .vscode/
+secrets.zip
+mail-preview/
